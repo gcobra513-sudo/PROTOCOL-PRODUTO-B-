@@ -23,6 +23,13 @@ COPY servidor/requirements.lock servidor/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r servidor/requirements.lock
 COPY . .
 COPY --from=portal /portal-pronto /portal-pronto
+# SÓ O PRODUTO. O que serve à demonstração e aos testes não vem para a
+# imagem de produção: menos arquivo é menos coisa para alguém rodar por
+# engano — e a demonstração nem teria como subir daqui. (O código-fonte do
+# portal também sai: o que o servidor entrega é o `/portal-pronto`.)
+RUN rm -rf tests docs portal implantacao/demo implantacao/ensaio \
+    ferramentas/demo.py ferramentas/ensaio_portal.py ferramentas/ensaio
+
 RUN useradd --system --create-home --uid 10001 protocol \
  && chmod 755 /app/implantacao/fly/entrar.sh
 
