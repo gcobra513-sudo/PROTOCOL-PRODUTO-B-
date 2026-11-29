@@ -747,12 +747,20 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             log.error("GESTORES INVÁLIDO em %s: %s", ent.apelido, e)
             dos_gestores = None
 
-        destino = lista.email_de(cpf) or (
-            dos_gestores.email_de(cpf) if dos_gestores else None
-        # QUEM É DE UM ESCRITÓRIO CONTRATADO entra pelo mesmo portão: o
-        # e-mail vem do cadastro que o SINDICATO mantém, nunca de quem
-        # digita. Cadastro ilegível é ninguém (`escritorios.cadastrados`).
-        ) or escritorios.email_de(ent.pasta(cfg.raiz), cpf)
+        # A ORDEM É DA CAIXA QUE O GESTOR NÃO ESCOLHE PARA A QUE ELE ESCOLHE:
+        # gestores (quem opera cadastra), escritório contratado, e só então
+        # a lista de filiados — que vem da planilha que o próprio gestor
+        # envia. Era o contrário, e o gestor punha na planilha o CPF de um
+        # advogado com um e-mail dele: o código ia para a caixa do gestor, e
+        # a sessão abria a fila do escritório — neste sindicato e nos outros
+        # que contrataram o mesmo escritório (auditoria de 29/11/2026).
+        #
+        # Em todos os casos o e-mail vem de cadastro que o SINDICATO mantém,
+        # nunca de quem digita. Cadastro ilegível é ninguém
+        # (`escritorios.cadastrados`).
+        destino = (dos_gestores.email_de(cpf) if dos_gestores else None) \
+            or escritorios.email_de(ent.pasta(cfg.raiz), cpf) \
+            or lista.email_de(cpf)
         # QUEM PEDIU PARA SAIR NÃO RECEBE CREDENCIAL NOSSA, e a forma como
         # isso é feito importa.
         #
@@ -802,9 +810,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if destino is None:
             return JSONResponse(resposta, status_code=202)
 
+        # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova.
+        portao.anotar_destino(ent.apelido, cpf, codigo, destino)
+
         try:
             correio.enviar(destino, codigo, ent.nome, MINUTOS_DO_CODIGO)
-        except Exception:
+        except Exception as falha:  # noqa: BLE001
             # FALHA DE ENTREGA NÃO VIRA STATUS, e isto é a correção de um
             # oráculo de filiação.
             #
@@ -825,7 +836,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # Falha de entrega é problema do operador, e o lugar dela é o
             # log. Sem o texto da exceção em resposta nenhuma: ele costuma
             # trazer o endereço de destino.
-            log.exception("falha ao enviar código ent=%s cpf=%s", ent.apelido, marca)
+            #
+            # E SÓ O TIPO do erro vai para o log: o texto de uma recusa de
+            # SMTP traz o endereço, e este log, numa hospedagem, é o serviço
+            # de logs dela — fora do disco e do banco auditado.
+            log.error("falha ao enviar código ent=%s cpf=%s: %s",
+                      ent.apelido, marca, type(falha).__name__)
 
         if cfg.modo_ensaio:
             resposta["codigo_do_ensaio"] = codigo
@@ -986,13 +1002,16 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if not _da_base(ent, cpf):
             log.info("conta pedida por quem não é da base ent=%s cpf=%s",
                      ent.apelido, marca)
-            contas.esquecer(ent.apelido, cpf)      # o pedido não fica guardado
+            # O PEDIDO não fica guardado — e SÓ o pedido: apagar a conta
+            # daquele CPF aqui deixaria qualquer anônimo apagar contas
+            # durante uma queda do banco.
+            contas.esquecer_pedido(ent.apelido, cpf)
             return _com_ensaio(resposta, None)
         _mandar_codigo(ent, email.strip().lower(), codigo, marca)
         return _com_ensaio(resposta, codigo)
 
     def _abrir_para_a_conta(ent, cpf: str, conta) -> dict:
-        return {"token": portao.abrir_para(ent.apelido, cpf),
+        return {"token": portao.abrir_para(ent.apelido, cpf, conta.serie),
                 "entidade": ent.apelido, "nome": ent.nome,
                 "verificada": conta.verificada}
 
@@ -1004,18 +1023,32 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         cpf = str(corpo.get("cpf", ""))
         if not validacao.cpf_valido(cpf):
             raise _problema(401, contas_.CODIGO_NAO_VALE)
+        # QUEM SAIU DA BASE — ou pediu para sair — ENTRE O PEDIDO E AQUI não
+        # ganha conta: o pedido vale 15 minutos, e o apagamento cabe neles.
+        if not _da_base(ent, cpf):
+            contas.esquecer_pedido(ent.apelido, cpf)
+            raise _problema(401, contas_.CODIGO_NAO_VALE)
         try:
             conta = contas.confirmar(ent.apelido, cpf,
                                      str(corpo.get("codigo", "")).strip())
+        except contas_.Excesso as e:
+            raise _problema(429, str(e)) from None
         except contas_.Recusa as e:
             raise _problema(401, str(e)) from None
         # O E-MAIL É O QUE O SINDICATO TEM? Então é a mesma prova do código
         # de acesso de sempre — a pessoa acabou de mostrar que controla o
         # e-mail que o sindicato cadastrou para ela — e a conta já nasce
         # verificada, sem fila e sem documento.
-        if conta.email and conta.email == _email_do_sindicato(ent, cpf):
-            contas.verificar(ent.apelido, cpf, como="email_do_sindicato")
+        do_sindicato = _email_do_sindicato(ent, cpf)
+        if do_sindicato and conta.email == do_sindicato:
+            # `se_o_email_for`: a prova é DAQUELE e-mail, e é conferida no
+            # mesmo comando que grava — uma conta trocada entre o confirmar
+            # e este ponto não sai verificada no lugar da certa.
+            contas.verificar(ent.apelido, cpf, como="email_do_sindicato",
+                             se_o_email_for=do_sindicato)
             conta = contas.de(ent.apelido, cpf)
+            if conta is None:
+                raise _problema(401, contas_.CODIGO_NAO_VALE)
         _auditar(ent, "criar_conta", quem_hash=portao.marcar_cpf(cpf))
         return _abrir_para_a_conta(ent, cpf, conta)
 
@@ -1033,6 +1066,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(429, str(e)) from None
         except contas_.Recusa as e:
             raise _problema(401, str(e)) from None
+        # QUEM PEDIU PARA SAIR, OU SAIU DA BASE, NÃO ENTRA — nem com a senha
+        # certa. A resposta é a de senha errada: não diz por quê.
+        if not _da_base(ent, cpf):
+            raise _problema(401, contas_.NAO_CONFERE)
         return _abrir_para_a_conta(ent, cpf, conta)
 
     @app.get("/api/conta/estado")
@@ -1075,6 +1112,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                 str(corpo.get("senha", "")))
         except contas_.SenhaFraca as e:
             raise _problema(400, str(e)) from None
+        except contas_.Excesso as e:
+            raise _problema(429, str(e)) from None
         except contas_.Recusa as e:
             raise _problema(401, str(e)) from None
         return {"trocada": True}
@@ -1107,8 +1146,26 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         conta sumir)."""
         if not sessao.por_conta:
             return True
-        return contas.verificada_pelo_marcador(
-            sessao.entidade, sessao.cpf_hash) is True
+        estado = contas.estado_pelo_marcador(sessao.entidade, sessao.cpf_hash)
+        # A SÉRIE TEM DE SER A MESMA: a sessão é da CONTA com que nasceu, e
+        # não do CPF. Sem isto, a sessão de quem abriu uma conta com o CPF
+        # de outra pessoa virava "verificada" quando a dona se verificava.
+        return (estado is not None and estado[0] == sessao.conta_serie
+                and estado[1])
+
+    def _abrir_sessao(token: str, *, para_enviar: bool = False) -> acesso.Sessao:
+        """A sessão deste token — e, se ela é de CONTA, só enquanto a conta
+        for a mesma. Conta trocada, apagada ou com a senha trocada: a sessão
+        morre, em TODA rota, inclusive nas que aceitam conta não verificada.
+        É por aqui que todo token entra; `portao.abrir_sessao` direto não
+        faria esta conferência."""
+        sessao = portao.abrir_sessao(token, para_enviar=para_enviar)
+        if sessao.por_conta:
+            estado = contas.estado_pelo_marcador(
+                sessao.entidade, sessao.cpf_hash)
+            if estado is None or estado[0] != sessao.conta_serie:
+                raise acesso.SessaoInvalida("sessão inválida ou expirada")
+        return sessao
 
     def _recusa_de_nao_verificada() -> HTTPException:
         return _problema(
@@ -1132,7 +1189,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         bruto = pedido.headers.get("authorization") or ""
         token = bruto[7:] if bruto.lower().startswith("bearer ") else bruto
         try:
-            sessao = portao.abrir_sessao(token)
+            sessao = _abrir_sessao(token)
         except acesso.SessaoInvalida:
             raise _problema(401, "sessão inválida ou expirada") from None
         if not aceita_nao_verificada and not _e_verificada(sessao):
@@ -2538,6 +2595,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
     # --------------------------------- o encaminhamento ao escritório
 
+    def _codigo_foi_para(sessao: acesso.Sessao, email: str | None) -> bool:
+        """O código que abriu esta sessão foi para ESTE e-mail?"""
+        return bool(email) and hmac.compare_digest(
+            sessao.destino_hash, portao.marcar_destino(email or ""))
+
     def _escritorio_da_sessao(pasta: pathlib.Path, sessao: acesso.Sessao):
         """O escritório de quem abriu a sessão, ou `None`. Pelo MARCADOR do
         CPF, como o resto: a sessão nunca guardou o CPF em claro."""
@@ -2545,6 +2607,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             return None       # conta com senha nunca é de escritório
         for cpf, ident in escritorios.cpfs_das_pessoas(pasta).items():
             if portao.marcar_cpf(cpf) == sessao.cpf_hash:
+                # E O CÓDIGO FOI PARA A CAIXA DO ESCRITÓRIO? É isso que a
+                # sessão prova. O CPF constar no cadastro do escritório não
+                # basta: o código pode ter ido para outro endereço.
+                if not _codigo_foi_para(sessao, escritorios.email_de(pasta, cpf)):
+                    return None
                 return escritorios.por_id(pasta, ident)
         return None
 
@@ -2563,6 +2630,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         for e in escritorios.cadastrados(pasta):
             for cpf, email in e.pessoas.items():
                 if portao.marcar_cpf(cpf) == sessao.cpf_hash:
+                    if not _codigo_foi_para(sessao, email):
+                        return None
                     return cpf, email.strip().casefold()
         return None
 
@@ -3515,7 +3584,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         arquivos: Annotated[list[UploadFile], Form()],
     ) -> dict:
         try:
-            sessao = portao.abrir_sessao(token, para_enviar=True)
+            sessao = _abrir_sessao(token, para_enviar=True)
         except acesso.SessaoInvalida as e:
             raise _problema(401, str(e)) from None
 
@@ -3617,7 +3686,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         with deposito.travada(ent.pasta(cfg.raiz),
                               deposito.TRAVA_DO_APAGAMENTO):
             try:
-                portao.abrir_sessao(token, para_enviar=True)
+                _abrir_sessao(token, para_enviar=True)
             except acesso.SessaoInvalida as e:
                 raise _problema(401, str(e)) from None
 

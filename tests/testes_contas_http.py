@@ -275,6 +275,160 @@ def esqueci_a_senha_e_a_tranca():
           f"a tranca: {vistos}")
 
 
+# ---------------------------------------------------------------------
+# AUDITORIA DE 29/11/2026 — o que os revisores independentes acharam.
+# ---------------------------------------------------------------------
+
+@teste
+def a_sessao_do_intruso_morre_quando_a_dona_cria_a_conta_dela():
+    """O MAIS GRAVE. Quem só sabia o CPF criava uma conta com o próprio
+    e-mail e guardava a sessão. Quando a dona criava a conta DELA — e era
+    verificada — a sessão do intruso passava a valer como verificada, e ele
+    lia o cadastro, as ações e os processos dela."""
+    cliente, entidade, _ = sindicato()
+    _, c = criar(cliente, entidade, COM_EMAIL, "intruso@exemplo.invalid",
+                 senha="senha-do-intruso")
+    do_intruso = c.json()["token"]
+    _, c = criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    checa(c.json().get("verificada") is True, "a dona, com o e-mail do sindicato, é verificada")
+    for rota in ("/api/meu-cadastro", "/api/minhas-acoes", "/api/meus-processos",
+                 "/api/conta/estado", "/api/acesso/papeis"):
+        r = cliente.get(rota, headers=H(do_intruso))
+        checa(r.status_code == 401,
+              f"a sessão do intruso ainda abre {rota}: {r.status_code} {r.text[:80]}")
+    r = cliente.post("/api/cadastro", data={
+        "token": do_intruso, "linha": json.dumps(te.linha(COM_EMAIL))},
+        files=[("arquivos", ("contribuicao-1.pdf", te._pdf(te.CONTRIB), "application/pdf"))])
+    checa(r.status_code == 401, f"a sessão do intruso ainda ENVIA: {r.status_code}")
+    checa(cliente.get("/api/meu-cadastro", headers=H(c.json()["token"])).status_code == 200,
+          "a sessão da dona vale")
+    # E a senha do intruso não entra mais em lugar nenhum.
+    e = cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": "senha-do-intruso"})
+    checa(e.status_code == 401, f"a senha do intruso ainda entra: {e.status_code}")
+
+
+@teste
+def trocar_a_senha_derruba_quem_estava_dentro():
+    cliente, entidade, _ = sindicato()
+    _, c = criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    antiga = c.json()["token"]
+    a = cliente.post("/api/conta/esqueci", json={"entidade": entidade, "cpf": COM_EMAIL})
+    cliente.post("/api/conta/trocar-senha", json={
+        "entidade": entidade, "cpf": COM_EMAIL,
+        "codigo": a.json()["codigo_do_ensaio"], "senha": "outra frase longa"})
+    checa(cliente.get("/api/meu-cadastro", headers=H(antiga)).status_code == 401,
+          "a sessão aberta com a senha velha continua valendo")
+
+
+@teste
+def quem_pediu_para_sair_nao_entra_mais_com_a_senha():
+    """O apagamento a pedido não apagava a conta: a pessoa (ou quem tivesse
+    a senha) entrava de novo e se recadastrava."""
+    cliente, entidade, raiz = sindicato()
+    _, c = criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    checa(c.json().get("verificada") is True, "conta verificada")
+    gestor = te._token(cliente, GESTOR, entidade)
+    r = te._apagar(cliente, entidade, {
+        "cpf": COM_EMAIL, "motivo": "pedido do titular", "pedido_por": "g"},
+        gestor)
+    checa(r.status_code == 200, f"apagar: {r.status_code} {r.text[:200]}")
+    checa(r.json().get("vestigios") == [], f"vestígios: {r.json().get('vestigios')}")
+    e = cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA})
+    checa(e.status_code == 401, f"quem foi apagado entrou com a senha: {e.status_code}")
+    bruto = b"".join(p.read_bytes() for p in raiz.iterdir() if p.is_file())
+    checa(b"com@exemplo.invalid" not in bruto.replace(b"filiados", b""),
+          "o e-mail de quem foi apagado ficou num arquivo da raiz")
+    # MESMO QUE UMA CONTA SOBRASSE (um arquivo restaurado de cópia antiga,
+    # por exemplo), a senha certa não abre a porta de quem pediu para sair.
+    restos = cliente.app.state.contas
+    restos.confirmar(entidade, COM_EMAIL, restos.pedir(
+        entidade, COM_EMAIL, "com@exemplo.invalid", BOA, origem="copia-antiga"))
+    e = cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA})
+    checa(e.status_code == 401,
+          f"conta restaurada de quem foi apagado entrou: {e.status_code}")
+    restos.esquecer(entidade, COM_EMAIL)
+    # E NÃO SE RECRIA: nem conta nova, nem código.
+    n = cliente.post("/api/conta/criar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "email": "volta@exemplo.invalid", "senha": BOA})
+    checa(n.status_code == 202 and "codigo_do_ensaio" not in n.json(),
+          f"quem foi apagado recebeu código para conta nova: {n.text[:120]}")
+
+
+@teste
+def o_gestor_nao_vira_escritorio_pondo_o_cpf_do_advogado_na_planilha():
+    """ATRAVESSAVA SINDICATOS. O código de acesso procura o e-mail primeiro
+    na lista de FILIADOS. O gestor punha o CPF do advogado na planilha, com
+    um e-mail dele próprio; o código ia para a caixa do gestor; e a sessão
+    era tratada como a do escritório — inclusive nos OUTROS sindicatos que
+    contrataram o mesmo escritório."""
+    cliente, entidade, raiz = sindicato()
+    advogado = te._cpf_sintetico(7190)
+    (raiz / entidade / "escritorios.json").write_text(json.dumps({
+        "escritorios": [{"id": "esc-a", "nome": "Escritório de Exemplo (fictício)",
+                         "contato": "atendimento@exemplo.invalid", "acoes": ["GIFA-2006"],
+                         "pessoas": [{"cpf": advogado, "email": "adv@escritorio.invalid"}]}]}),
+        encoding="utf-8")
+    # O caminho legítimo: o código vai para o e-mail que o sindicato
+    # cadastrou para o ESCRITÓRIO, e a fila abre.
+    legitimo = te._token(cliente, advogado, entidade)
+    checa(cliente.get("/api/escritorio/casos", headers=H(legitimo)).status_code == 200,
+          "o advogado, pelo e-mail do escritório, abre a fila")
+    # O gestor põe o CPF do advogado na planilha, com um e-mail que controla.
+    previa = te._enviar_planilha(cliente, entidade, te._planilha([
+        (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", "com@exemplo.invalid"),
+        (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
+        (GESTOR, "GESTOR FILIADO (CADASTRO DE EXEMPLO)", "gestor@exemplo.org"),
+        (advogado, "ADVOGADO (CADASTRO DE EXEMPLO)", "caixa-do-gestor@exemplo.invalid"),
+    ])).json()
+    te._enviar_planilha(cliente, entidade, te._planilha([
+        (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", "com@exemplo.invalid"),
+        (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
+        (GESTOR, "GESTOR FILIADO (CADASTRO DE EXEMPLO)", "gestor@exemplo.org"),
+        (advogado, "ADVOGADO (CADASTRO DE EXEMPLO)", "caixa-do-gestor@exemplo.invalid"),
+    ]), confirmar=previa.get("sha256", ""))
+    destino = te._destino_do_codigo(cliente, raiz, entidade, advogado)
+    checa(destino == "adv@escritorio.invalid",
+          f"a planilha desviou o código do advogado para: {destino}")
+    depois = te._token(cliente, advogado, entidade)
+    # Seja para onde o código tiver ido, a sessão só é do escritório se o
+    # código foi para o e-mail DO ESCRITÓRIO.
+    r = cliente.get("/api/escritorio/casos", headers=H(depois))
+    checa(r.status_code == 200 if destino == "adv@escritorio.invalid" else r.status_code == 403,
+          f"sessão aberta com código enviado a {destino} virou escritório: {r.status_code}")
+
+
+@teste
+def sessao_so_e_de_escritorio_se_o_codigo_foi_para_o_email_do_escritorio():
+    """A mesma falha, pela raiz: a sessão não sabia PARA ONDE o código foi.
+    O CPF constar no cadastro do escritório não basta — a sessão prova o
+    controle de UMA caixa de e-mail, e tem de ser a do escritório."""
+    cliente, entidade, raiz = sindicato()
+    advogado = te._cpf_sintetico(7191)
+    (raiz / entidade / "escritorios.json").write_text(json.dumps({
+        "escritorios": [{"id": "esc-a", "nome": "Escritório de Exemplo (fictício)",
+                         "contato": "atendimento@exemplo.invalid", "acoes": ["GIFA-2006"],
+                         "pessoas": [{"cpf": advogado, "email": "adv@escritorio.invalid"}]}]}),
+        encoding="utf-8")
+    portao = cliente.app.state.portao
+    # Um código para o CPF do advogado que foi para OUTRA caixa.
+    codigo = portao.emitir(entidade, advogado, "teste")
+    portao.anotar_destino(entidade, advogado, codigo, "outra-caixa@exemplo.invalid")
+    token = portao.conferir(entidade, advogado, codigo)
+    for rota in ("/api/escritorio/casos", f"/api/entidade/{entidade}/escritorio/casos"):
+        r = cliente.get(rota, headers=H(token))
+        checa(r.status_code == 403, f"código enviado a outra caixa abriu {rota}: {r.status_code}")
+    checa(not cliente.get("/api/acesso/papeis", headers=H(token)).json().get("escritorio"),
+          "papéis diz escritório")
+    # E um código sem destino anotado (sessão antiga, ferramenta) também não.
+    codigo = portao.emitir(entidade, advogado, "teste")
+    token = portao.conferir(entidade, advogado, codigo)
+    checa(cliente.get("/api/escritorio/casos", headers=H(token)).status_code == 403,
+          "sessão sem destino anotado abriu a fila do escritório")
+
+
 @teste
 def varredura_nenhuma_rota_responde_a_conta_nao_verificada():
     """ROTA NOVA NASCE TRANCADA. Para cada rota do servidor, uma conta não

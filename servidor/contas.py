@@ -35,10 +35,25 @@ primeiro o CPF de outra pessoa a deixaria de fora para sempre. Um cadastro
 novo, confirmado pelo e-mail, substitui a conta não verificada. A
 VERIFICADA ninguém substitui.
 
-**A tranca é por tempo, e por conta.** Cinco senhas erradas trancam a conta
-por alguns minutos — o bastante para adivinhar ficar inviável, e pouco o
-bastante para um terceiro não conseguir deixar alguém de fora o dia todo.
-Trocar a senha pelo e-mail destranca.
+**A tranca é de QUEM ERROU, não da conta.** Cinco senhas erradas vindas de
+um lugar trancam aquele lugar por alguns minutos. Trancar a CONTA — como
+era na primeira versão — deixava qualquer um que soubesse o CPF manter a
+pessoa do lado de fora para sempre. E a contagem existe também para o CPF
+que não tem conta: senão "cinco recusas e um excesso" quereria dizer "tem
+conta".
+
+**A sessão é da CONTA, não do CPF.** Cada conta tem uma `serie`, nova a cada
+conta criada e a cada troca de senha. A sessão guarda a série com que
+nasceu; conta trocada ou senha trocada, a sessão antiga deixa de casar.
+Sem isso, quem abrisse uma conta com o CPF de outra pessoa e guardasse a
+sessão passaria a ser "verificado" no instante em que a dona se verificasse.
+
+**O código é de um pedido, e o pedido é de um e-mail.** Um código de troca
+de senha pedido para a conta antiga não troca a senha da conta nova.
+
+(As quatro regras acima nasceram da auditoria de 29/11/2026, feita no dia em
+que este módulo entrou. Os testes em `tests/testes_contas.py` dizem qual
+achado cada uma fecha.)
 """
 
 from __future__ import annotations
@@ -65,6 +80,16 @@ MINUTOS_DE_TRANCA = 15
 TENTATIVAS_DO_CODIGO = 5
 MINUTOS_DO_CODIGO = 15
 PEDIDOS_POR_ORIGEM_HORA = 20
+#: Entradas (certas ou erradas) de um mesmo lugar, por hora. Cada uma custa
+#: ~0,1 s e ~32 MB de `scrypt`: sem teto, é um jeito barato de parar a casa.
+ENTRADAS_POR_ORIGEM_HORA = 60
+#: Códigos de "esqueci a senha" por CPF por hora — senão a rota vira máquina
+#: de mandar e-mail para a caixa de outra pessoa.
+TROCAS_POR_CPF_HORA = 3
+#: Códigos ERRADOS por CPF por hora, somando todos os pedidos. Cinco erradas
+#: matam UM código; sem este teto bastava pedir outro, e seis dígitos são um
+#: milhão de possibilidades, não mais.
+ERRADAS_POR_CPF_HORA = 15
 
 #: As provas que tornam uma conta verificada. Lista fechada.
 PROVAS = ("email_do_sindicato", "documento")
@@ -96,6 +121,7 @@ CREATE TABLE IF NOT EXISTS contas (
     criada_em TEXT NOT NULL,
     erradas INTEGER NOT NULL DEFAULT 0,
     trancada_ate TEXT NOT NULL DEFAULT '',
+    serie TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (entidade, cpf_hash)
 );
 CREATE TABLE IF NOT EXISTS pedidos (
@@ -114,6 +140,15 @@ CREATE TABLE IF NOT EXISTS origens (
     origem_hash TEXT NOT NULL,
     quando TEXT NOT NULL
 );
+-- O QUE SE CONTA POR HORA. `tipo` diz o quê: 'entrada' (por origem),
+-- 'senha' (errada, por CPF e origem), 'codigo' (errado, por CPF) e 'troca'
+-- (código de troca de senha emitido, por CPF).
+CREATE TABLE IF NOT EXISTS contagens (
+    tipo TEXT NOT NULL,
+    chave TEXT NOT NULL,
+    quando TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_contagens ON contagens (tipo, chave, quando);
 """
 
 
@@ -140,6 +175,9 @@ class Conta:
     verificada: bool
     como_verificou: str
     criada_em: str
+    #: Muda a cada conta nova e a cada troca de senha. A sessão guarda a
+    #: série com que nasceu.
+    serie: str = ""
 
 
 def _embaralhar(senha: str, sal: bytes | None = None) -> str:
@@ -185,6 +223,64 @@ def conferir_senha(senha: str, *, cpf: str, email: str) -> None:
         raise SenhaFraca("A senha não pode ser o seu e-mail.")
 
 
+def _abrir(caminho: pathlib.Path) -> sqlite3.Connection:
+    cx = sqlite3.connect(caminho, timeout=10, isolation_level=None)
+    cx.execute("PRAGMA journal_mode=WAL")
+    cx.execute("PRAGMA synchronous=FULL")
+    # Apagar tem de apagar: sem isto o e-mail de quem pediu para sair
+    # continuaria legível nas páginas livres do arquivo.
+    cx.execute("PRAGMA secure_delete=ON")
+    return cx
+
+
+_TABELAS_DA_PESSOA = ("contas", "pedidos")
+
+
+def _apagar_do_marcador(cx, entidade: str, cpf_hash: str) -> int:
+    n = 0
+    for tabela in _TABELAS_DA_PESSOA:
+        n += cx.execute(f"DELETE FROM {tabela} WHERE entidade = ? AND "
+                        "cpf_hash = ?", (entidade, cpf_hash)).rowcount
+    # As contagens guardam o marcador na chave ("entidade|marcador…").
+    cx.execute("DELETE FROM contagens WHERE chave LIKE ?",
+               (f"{entidade}|{cpf_hash}%",))
+    # O DIÁRIO DO SQLITE (o arquivo `-wal`) guarda as páginas antigas até a
+    # próxima limpeza — com o e-mail de quem acabou de ser apagado dentro.
+    # Apagar é apagar agora, não "quando o SQLite achar conveniente".
+    cx.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return n
+
+
+def ha_pelo_marcador(raiz: pathlib.Path, entidade: str, cpf_hash: str) -> bool:
+    """Há conta, ou pedido de conta, para este marcador de CPF?
+
+    É A PERGUNTA DO APAGAMENTO, que tem o marcador (o do portão) e não o
+    segredo. Sem arquivo de contas não há conta — e conferir não cria o
+    arquivo: uma medição que deixa rastro não é medição.
+    """
+    caminho = pathlib.Path(raiz) / ARQUIVO
+    if not caminho.is_file():
+        return False
+    with _abrir(caminho) as cx:
+        for tabela in _TABELAS_DA_PESSOA:
+            if cx.execute(f"SELECT 1 FROM {tabela} WHERE entidade = ? AND "
+                          "cpf_hash = ? LIMIT 1",
+                          (entidade, cpf_hash)).fetchone():
+                return True
+    return False
+
+
+def esquecer_pelo_marcador(raiz: pathlib.Path, entidade: str,
+                           cpf_hash: str) -> int:
+    """Apaga a conta e os pedidos deste marcador. Para o apagamento a
+    pedido: quem pediu para sair não pode continuar entrando com a senha."""
+    caminho = pathlib.Path(raiz) / ARQUIVO
+    if not caminho.is_file():
+        return 0
+    with _abrir(caminho) as cx:
+        return _apagar_do_marcador(cx, entidade, cpf_hash)
+
+
 class Contas:
     def __init__(self, raiz: pathlib.Path, segredo: str, *, agora=None) -> None:
         self._segredo = segredo.encode("utf-8")
@@ -193,15 +289,33 @@ class Contas:
         self._caminho = raiz / ARQUIVO
         with self._conectar() as cx:
             cx.executescript(ESQUEMA)
+            colunas = {l[1] for l in cx.execute("PRAGMA table_info(contas)")}
+            if "serie" not in colunas:
+                cx.execute("ALTER TABLE contas ADD COLUMN serie "
+                           "TEXT NOT NULL DEFAULT ''")
 
     def _conectar(self) -> sqlite3.Connection:
-        cx = sqlite3.connect(self._caminho, timeout=10, isolation_level=None)
-        cx.execute("PRAGMA journal_mode=WAL")
-        cx.execute("PRAGMA synchronous=FULL")
-        # Apagar tem de apagar: sem isto o e-mail de quem pediu para sair
-        # continuaria legível nas páginas livres do arquivo.
-        cx.execute("PRAGMA secure_delete=ON")
-        return cx
+        return _abrir(self._caminho)
+
+    def marcador(self, cpf: str) -> str:
+        """O marcador do CPF — o MESMO do portão, de propósito: é com ele
+        que a sessão e o apagamento perguntam por uma conta."""
+        return self._cpf(cpf)
+
+    # ----------------------------------------------------------- contagens
+
+    def _quantos(self, cx, tipo: str, chave: str, minutos: int) -> int:
+        desde = (self._agora() - dt.timedelta(minutes=minutos)).isoformat()
+        return cx.execute(
+            "SELECT count(*) FROM contagens WHERE tipo = ? AND chave = ? "
+            "AND quando >= ?", (tipo, chave, desde)).fetchone()[0]
+
+    def _contar(self, cx, tipo: str, chave: str) -> None:
+        cx.execute("INSERT INTO contagens VALUES (?, ?, ?)",
+                   (tipo, chave, self._iso()))
+
+    def _origem(self, origem: str) -> str:
+        return marcar_com(self._segredo, "origem|" + (origem or ""))
 
     def _cpf(self, cpf: str) -> str:
         if len(so_digitos(cpf or "")) != 11:
@@ -222,6 +336,7 @@ class Contas:
         # sem esta poda o arquivo cresceria para sempre, guardando o e-mail
         # que cada um digitou.
         cx.execute("DELETE FROM pedidos WHERE expira_em < ?", (self._iso(),))
+        cx.execute("DELETE FROM contagens WHERE quando < ?", (desde,))
         feitos = cx.execute("SELECT count(*) FROM origens WHERE origem_hash = ?",
                             (marca,)).fetchone()[0]
         if feitos >= PEDIDOS_POR_ORIGEM_HORA:
@@ -240,29 +355,57 @@ class Contas:
             raise Recusa("E-mail inválido.")
         conferir_senha(senha, cpf=cpf, email=email)
         codigo = self._codigo()
+        # FORA DA TRANSAÇÃO: o `scrypt` leva ~0,1 s, e segurá-lo com a trava
+        # de escrita deixava dez pedidos anônimos por segundo pararem todas
+        # as contas. E ANTES de saber se há conta verificada: o pedido custa
+        # o mesmo tempo nos dois casos.
+        embaralhada = _embaralhar(senha)
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
+            try:
+                # A ORIGEM É CONTADA PRIMEIRO. Recusar a conta verificada
+                # antes de contar fazia dela a única resposta que não
+                # gastava a cota — uma consulta de "quem tem conta", sem fim.
+                self._contar_origem(cx, origem)
+            except Excesso:
+                cx.execute("ROLLBACK")
+                raise
             ja = cx.execute("SELECT verificada FROM contas WHERE entidade = ? "
                             "AND cpf_hash = ?", (entidade, chave)).fetchone()
             if ja and ja[0]:
-                cx.execute("ROLLBACK")
+                cx.execute("COMMIT")
                 # A VERIFICADA NINGUÉM SUBSTITUI. Quem é dono dela entra, ou
                 # troca a senha pelo e-mail.
                 raise Recusa("Já existe uma conta verificada para este CPF. "
                              "Entre com a sua senha, ou use \"esqueci a senha\".")
-            self._contar_origem(cx, origem)
             cx.execute(
                 "INSERT OR REPLACE INTO pedidos VALUES (?,?,?,?,?,?,?,0)",
-                (entidade, chave, "criar", email, _embaralhar(senha),
+                (entidade, chave, "criar", email, embaralhada,
                  marcar_com(self._segredo, "codigo|" + codigo),
                  self._iso(MINUTOS_DO_CODIGO)))
             cx.execute("COMMIT")
         return codigo
 
-    def _gastar_codigo(self, cx, entidade: str, chave: str, para: str,
-                       codigo: str):
-        """Devolve a linha do pedido se o código vale; senão levanta. O
-        pedido morre na 5ª errada e no primeiro acerto."""
+    def esquecer_pedido(self, entidade: str, cpf: str) -> None:
+        """Joga fora o pedido de conta deste CPF — e SÓ o pedido. A conta
+        que já exista fica."""
+        with self._conectar() as cx:
+            cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
+                       "cpf_hash = ? AND para = 'criar'",
+                       (entidade, self._cpf(cpf)))
+
+    def _conferir_codigo(self, cx, entidade: str, chave: str, para: str,
+                         codigo: str, *, gastar: bool):
+        """A linha do pedido, se o código vale; senão levanta.
+
+        O pedido morre na 5ª errada. As erradas TAMBÉM somam por CPF, entre
+        pedidos: matar o código não zera a conta de quem está chutando.
+        `gastar=False` confere sem consumir — para quem ainda vai conferir
+        outra coisa antes de usar o código.
+        """
+        por_cpf = f"{entidade}|{chave}"
+        if self._quantos(cx, "codigo", por_cpf, 60) >= ERRADAS_POR_CPF_HORA:
+            raise Excesso("Códigos errados demais. Tente de novo mais tarde.")
         linha = cx.execute(
             "SELECT email, senha, codigo_hash, expira_em, tentativas "
             "FROM pedidos WHERE entidade = ? AND cpf_hash = ? AND para = ?",
@@ -278,9 +421,11 @@ class Contas:
         if not certo:
             cx.execute("UPDATE pedidos SET tentativas = tentativas + 1 WHERE "
                        "entidade = ? AND cpf_hash = ? AND para = ?", onde)
+            self._contar(cx, "codigo", por_cpf)
             raise Recusa(CODIGO_NAO_VALE)
-        cx.execute("DELETE FROM pedidos WHERE entidade = ? AND cpf_hash = ? "
-                   "AND para = ?", onde)
+        if gastar:
+            cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
+                       "cpf_hash = ? AND para = ?", onde)
         return linha
 
     def confirmar(self, entidade: str, cpf: str, codigo: str) -> Conta:
@@ -289,8 +434,8 @@ class Contas:
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
             try:
-                email, senha, *_ = self._gastar_codigo(
-                    cx, entidade, chave, "criar", codigo)
+                email, senha, *_ = self._conferir_codigo(
+                    cx, entidade, chave, "criar", codigo, gastar=True)
             except Recusa:
                 cx.execute("COMMIT")      # a tentativa errada fica contada
                 raise
@@ -299,12 +444,19 @@ class Contas:
             if ja and ja[0]:
                 cx.execute("COMMIT")
                 raise Recusa(CODIGO_NAO_VALE)
-            # SUBSTITUI a não verificada que houver: ver o cabeçalho.
+            # SUBSTITUI a não verificada que houver: ver o cabeçalho. A
+            # conta nova tem SÉRIE NOVA — as sessões da antiga não casam
+            # mais — e leva junto TODO pedido pendente daquele CPF: um
+            # código de troca de senha pedido para a conta antiga não pode
+            # sobrar valendo para esta.
+            cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
+                       "cpf_hash = ?", (entidade, chave))
             cx.execute(
                 "INSERT OR REPLACE INTO contas (entidade, cpf_hash, email, "
-                "senha, verificada, como_verificou, criada_em) "
-                "VALUES (?,?,?,?,0,'',?)",
-                (entidade, chave, email, senha, self._iso()))
+                "senha, verificada, como_verificou, criada_em, serie) "
+                "VALUES (?,?,?,?,0,'',?,?)",
+                (entidade, chave, email, senha, self._iso(),
+                 secrets.token_hex(12)))
             cx.execute("COMMIT")
         return self.de(entidade, cpf)
 
@@ -313,80 +465,110 @@ class Contas:
     def entrar(self, entidade: str, cpf: str, senha: str, *,
                origem: str) -> Conta:
         chave = self._cpf(cpf)
+        de_onde = self._origem(origem)
+        da_senha = f"{entidade}|{chave}|{de_onde}"
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
+            # A TRANCA É DE QUEM ERROU (este lugar, para este CPF) — e vale
+            # igual para o CPF que não tem conta.
+            trancado = self._quantos(cx, "senha", da_senha,
+                                     MINUTOS_DE_TRANCA) >= TENTATIVAS_DE_SENHA
+            demais = self._quantos(cx, "entrada", de_onde,
+                                   60) >= ENTRADAS_POR_ORIGEM_HORA
+            if not trancado and not demais:
+                self._contar(cx, "entrada", de_onde)
             linha = cx.execute(
-                "SELECT senha, erradas, trancada_ate FROM contas "
-                "WHERE entidade = ? AND cpf_hash = ?", (entidade, chave)).fetchone()
-            if linha and linha[2] and linha[2] > self._iso():
-                cx.execute("COMMIT")
-                raise Excesso("Senha errada vezes demais. Espere alguns "
-                              "minutos, ou use \"esqueci a senha\".")
-            # O MESMO TRABALHO para quem existe e para quem não existe.
-            certo = _confere(senha or "", linha[0] if linha else _SENHA_DE_NINGUEM)
-            if not linha or not certo:
-                if linha:
-                    erradas = linha[1] + 1
-                    tranca = (self._iso(MINUTOS_DE_TRANCA)
-                              if erradas >= TENTATIVAS_DE_SENHA else "")
-                    cx.execute(
-                        "UPDATE contas SET erradas = ?, trancada_ate = ? "
-                        "WHERE entidade = ? AND cpf_hash = ?",
-                        (0 if tranca else erradas, tranca, entidade, chave))
-                cx.execute("COMMIT")
-                raise Recusa(NAO_CONFERE)
-            cx.execute("UPDATE contas SET erradas = 0, trancada_ate = '' "
-                       "WHERE entidade = ? AND cpf_hash = ?", (entidade, chave))
+                "SELECT senha FROM contas WHERE entidade = ? AND cpf_hash = ?",
+                (entidade, chave)).fetchone()
             cx.execute("COMMIT")
-        return self.de(entidade, cpf)
+        if trancado:
+            raise Excesso("Senha errada vezes demais. Espere alguns "
+                          "minutos, ou use \"esqueci a senha\".")
+        if demais:
+            raise Excesso("Tentativas demais vindas daqui. Tente mais tarde.")
+        # O `scrypt` FORA DA TRANSAÇÃO, e o MESMO trabalho para quem existe
+        # e para quem não existe.
+        certo = _confere(senha or "", linha[0] if linha else _SENHA_DE_NINGUEM)
+        with self._conectar() as cx:
+            if not linha or not certo:
+                self._contar(cx, "senha", da_senha)
+                raise Recusa(NAO_CONFERE)
+            cx.execute("DELETE FROM contagens WHERE tipo = 'senha' AND "
+                       "chave = ?", (da_senha,))
+        conta = self.de(entidade, cpf)
+        if conta is None:              # apagada entre a conferência e aqui
+            raise Recusa(NAO_CONFERE)
+        return conta
 
     def de(self, entidade: str, cpf: str) -> Conta | None:
         with self._conectar() as cx:
             linha = cx.execute(
-                "SELECT email, verificada, como_verificou, criada_em FROM "
-                "contas WHERE entidade = ? AND cpf_hash = ?",
+                "SELECT email, verificada, como_verificou, criada_em, serie "
+                "FROM contas WHERE entidade = ? AND cpf_hash = ?",
                 (entidade, self._cpf(cpf))).fetchone()
         if linha is None:
             return None
-        return Conta(entidade, linha[0], bool(linha[1]), linha[2], linha[3])
+        return Conta(entidade, linha[0], bool(linha[1]), linha[2], linha[3],
+                     linha[4])
 
-    def verificada_pelo_marcador(self, entidade: str,
-                                 cpf_hash: str) -> bool | None:
-        """`True`/`False` para a conta deste marcador de CPF; `None` se não
-        há conta. É a pergunta da SESSÃO, que nunca guardou o CPF em claro —
-        o marcador é o mesmo do portão, de propósito."""
+    def estado_pelo_marcador(self, entidade: str,
+                             cpf_hash: str) -> tuple[str, bool] | None:
+        """`(série, verificada)` da conta deste marcador de CPF; `None` se
+        não há conta. É a pergunta da SESSÃO, feita a cada pedido: a sessão
+        só vale se a série for a mesma com que ela nasceu."""
         with self._conectar() as cx:
             linha = cx.execute(
-                "SELECT verificada FROM contas WHERE entidade = ? AND "
+                "SELECT serie, verificada FROM contas WHERE entidade = ? AND "
                 "cpf_hash = ?", (entidade, cpf_hash)).fetchone()
-        return None if linha is None else bool(linha[0])
+        return None if linha is None else (linha[0], bool(linha[1]))
 
-    def verificar(self, entidade: str, cpf: str, *, como: str) -> None:
+    def verificar(self, entidade: str, cpf: str, *, como: str,
+                  se_o_email_for: str | None = None) -> bool:
+        """Marca a conta como verificada.
+
+        `se_o_email_for` amarra a prova à conta que a deu: a verificação
+        pelo e-mail do sindicato só vale para a conta que TEM aquele e-mail
+        — conferido no mesmo comando que grava, para uma conta trocada no
+        meio do caminho não sair verificada no lugar da certa.
+        """
         if como not in PROVAS:
             raise ValueError(f"prova desconhecida: {como!r}")
+        sql = ("UPDATE contas SET verificada = 1, como_verificou = ? "
+               "WHERE entidade = ? AND cpf_hash = ?")
+        parametros: tuple = (como, entidade, self._cpf(cpf))
+        if se_o_email_for is not None:
+            sql += " AND email = ?"
+            parametros += (se_o_email_for.strip().lower(),)
         with self._conectar() as cx:
-            feito = cx.execute(
-                "UPDATE contas SET verificada = 1, como_verificou = ? "
-                "WHERE entidade = ? AND cpf_hash = ?",
-                (como, entidade, self._cpf(cpf))).rowcount
-        if not feito:
+            feito = cx.execute(sql, parametros).rowcount
+        if not feito and se_o_email_for is None:
             raise Recusa("Não há conta para verificar.")
+        return bool(feito)
 
     # ------------------------------------------------------ esqueci a senha
 
     def pedir_troca_de_senha(self, entidade: str, cpf: str, *,
                              origem: str) -> tuple[str, str] | None:
-        """`(e-mail da conta, código)`, ou `None` se não há conta. Quem
-        chama responde IGUAL nos dois casos: só o dono do e-mail fica
-        sabendo se a conta existe."""
+        """`(e-mail da conta, código)`, ou `None` se não há conta — ou se
+        este CPF já pediu vezes demais nesta hora. Quem chama responde IGUAL
+        em todos os casos: só o dono do e-mail fica sabendo."""
         chave = self._cpf(cpf)
         codigo = self._codigo()
+        por_cpf = f"{entidade}|{chave}"
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
-            self._contar_origem(cx, origem)
+            try:
+                self._contar_origem(cx, origem)
+            except Excesso:
+                cx.execute("ROLLBACK")
+                raise
             linha = cx.execute("SELECT email FROM contas WHERE entidade = ? "
                                "AND cpf_hash = ?", (entidade, chave)).fetchone()
+            if linha and self._quantos(cx, "troca", por_cpf,
+                                       60) >= TROCAS_POR_CPF_HORA:
+                linha = None           # em silêncio: não é máquina de e-mail
             if linha:
+                self._contar(cx, "troca", por_cpf)
                 cx.execute(
                     "INSERT OR REPLACE INTO pedidos VALUES (?,?,?,?,?,?,?,0)",
                     (entidade, chave, "trocar", linha[0], "",
@@ -398,31 +580,55 @@ class Contas:
     def trocar_senha(self, entidade: str, cpf: str, codigo: str,
                      nova: str) -> None:
         chave = self._cpf(cpf)
-        conta = self.de(entidade, cpf)
-        # A senha é conferida ANTES de gastar o código: recusar por senha
-        # fraca não pode custar à pessoa o código que ela acabou de receber.
-        conferir_senha(nova, cpf=cpf, email=conta.email if conta else "")
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
             try:
-                self._gastar_codigo(cx, entidade, chave, "trocar", codigo)
+                # 1. O CÓDIGO, sem gastar. Antes de qualquer outra coisa: a
+                #    regra "a senha não pode ser o seu e-mail", conferida
+                #    antes, respondia diferente a quem chutasse o e-mail
+                #    certo — sem código nenhum.
+                pedido = self._conferir_codigo(
+                    cx, entidade, chave, "trocar", codigo, gastar=False)
             except Recusa:
                 cx.execute("COMMIT")
                 raise
-            cx.execute(
-                "UPDATE contas SET senha = ?, erradas = 0, trancada_ate = '' "
-                "WHERE entidade = ? AND cpf_hash = ?",
-                (_embaralhar(nova), entidade, chave))
+            conta = cx.execute("SELECT email FROM contas WHERE entidade = ? "
+                               "AND cpf_hash = ?", (entidade, chave)).fetchone()
+            # 2. O PEDIDO É DAQUELA CONTA? O e-mail para onde o código foi
+            #    tem de ser o da conta de agora.
+            if conta is None or conta[0] != pedido[0]:
+                cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
+                           "cpf_hash = ? AND para = 'trocar'", (entidade, chave))
+                cx.execute("COMMIT")
+                raise Recusa(CODIGO_NAO_VALE)
             cx.execute("COMMIT")
+        # 3. A SENHA. Recusada por fraca, o código NÃO foi gasto.
+        conferir_senha(nova, cpf=cpf, email=conta[0])
+        embaralhada = _embaralhar(nova)
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            try:
+                self._conferir_codigo(cx, entidade, chave, "trocar", codigo,
+                                      gastar=True)
+            except Recusa:
+                cx.execute("COMMIT")
+                raise
+            # SENHA NOVA, SÉRIE NOVA: quem estava dentro com a antiga sai.
+            feito = cx.execute(
+                "UPDATE contas SET senha = ?, serie = ? WHERE entidade = ? "
+                "AND cpf_hash = ? AND email = ?",
+                (embaralhada, secrets.token_hex(12), entidade, chave,
+                 conta[0])).rowcount
+            # E destranca: é o caminho de quem se trancou por esquecer.
+            cx.execute("DELETE FROM contagens WHERE tipo = 'senha' AND "
+                       "chave LIKE ?", (f"{entidade}|{chave}|%",))
+            cx.execute("COMMIT")
+        if not feito:
+            raise Recusa(CODIGO_NAO_VALE)
 
     # --------------------------------------------------------------- sair
 
     def esquecer(self, entidade: str, cpf: str) -> int:
         """Apaga a conta e os pedidos desta pessoa neste sindicato."""
-        chave = self._cpf(cpf)
         with self._conectar() as cx:
-            n = cx.execute("DELETE FROM contas WHERE entidade = ? AND "
-                           "cpf_hash = ?", (entidade, chave)).rowcount
-            n += cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
-                            "cpf_hash = ?", (entidade, chave)).rowcount
-        return n
+            return _apagar_do_marcador(cx, entidade, self._cpf(cpf))
