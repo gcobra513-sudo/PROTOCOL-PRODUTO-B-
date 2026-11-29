@@ -5415,6 +5415,43 @@ def teste_o_correio_fora_nao_derruba_o_encaminhamento():
     print("  ok     correio fora: o caso entra, e o histórico diz que o aviso não saiu")
 
 
+def teste_o_escritorio_nao_enche_a_caixa_do_filiado():
+    """AUDITORIA DE 29/11/2026, item 11. Cada "falta documento" manda um
+    e-mail ao filiado, e o escritório podia marcar e desmarcar à vontade:
+    dezenas de e-mails do sindicato na caixa de uma pessoa, a mando de
+    terceiro."""
+    from servidor import escritorios, remetente
+
+    entidade = "demo-escr-9"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_escritorios(ent, raiz)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    cliente.post(f"/api/entidade/{entidade}/encaminhamentos",
+                 json={"acao": "GIFA-2006", "escritorio": "exemplo-a"},
+                 headers=_gestor(cliente, entidade))
+    idos = []
+    original = remetente.ParaArquivo.enviar_mensagem
+    remetente.ParaArquivo.enviar_mensagem = (
+        lambda self, destino, assunto, corpo: idos.append(destino))
+    try:
+        adv = _de(cliente, ADV_A, entidade)
+        respostas = []
+        for i in range(6):
+            falta = ["procuracao"] if i % 2 == 0 else ["identidade"]
+            r = cliente.post(f"/api/entidade/{entidade}/escritorio/casos",
+                             json={"cpf": A, "acao": "GIFA-2006",
+                                   "situacao": "PENDENTE", "faltam": falta},
+                             headers=adv)
+            checa(r.status_code == 200, f"a marcação {i}: {r.status_code}")
+            respostas.append(r.json().get("avisado"))
+    finally:
+        remetente.ParaArquivo.enviar_mensagem = original
+    teto = escritorios.AVISOS_AO_FILIADO_POR_DIA
+    checa(len(idos) == teto and respostas == [True] * teto + [False] * (6 - teto),
+          f"o filiado recebeu {len(idos)} e-mails em 6 marcações: {respostas}")
+    print("  ok     seis marcações do escritório: e-mails ao filiado no teto")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -5760,6 +5797,7 @@ TESTES = [
     teste_o_sindicato_encaminha_o_escritorio_recebe_e_o_filiado_ve,
     teste_o_escritorio_ve_num_lugar_so_os_sindicatos_que_o_contrataram,
     teste_o_correio_fora_nao_derruba_o_encaminhamento,
+    teste_o_escritorio_nao_enche_a_caixa_do_filiado,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

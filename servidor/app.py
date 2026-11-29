@@ -3071,6 +3071,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         SINDICATO TEM, nunca num digitado por alguém. Sem e-mail no rol, ou
         com o correio fora, não avisa, e o histórico diz."""
         pasta = ent.pasta(cfg.raiz)
+        # NO TETO DO DIA, NÃO SAI — e nada é anotado: a situação do caso já
+        # está gravada, e a pessoa a vê no portal. (`escritorios.py`)
+        if (escritorios.avisos_ao_filiado_hoje(pasta, caso.cpf)
+                >= escritorios.AVISOS_AO_FILIADO_POR_DIA):
+            return False
         saiu = False
         try:
             destino = rol.carregar(pasta).email_de(caso.cpf)
