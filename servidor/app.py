@@ -421,6 +421,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     exigir_bibliotecas()
     cfg.raiz.mkdir(parents=True, exist_ok=True)
     cadastro = entidades.Cadastro(cfg.raiz)
+    # O SEGREDO É O MESMO DE SEMPRE? Em ensaio ele é sorteado a cada subida,
+    # e lá não há quem proteger; fora dele, trocar o segredo desfaz os
+    # apagamentos em silêncio (`acesso.fixar_segredo`).
+    if not cfg.modo_ensaio:
+        acesso.fixar_segredo(cfg.raiz, cfg.segredo)
     portao = acesso.Portao(
         cfg.raiz,
         cfg.segredo,

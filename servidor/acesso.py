@@ -149,6 +149,45 @@ def _iso(momento: dt.datetime) -> str:
     return momento.isoformat(timespec="seconds")
 
 
+class SegredoTrocado(RuntimeError):
+    """O segredo deste servidor não é o mesmo com que os dados nasceram."""
+
+
+#: Onde fica a impressão do segredo (não o segredo).
+MARCA_DO_SEGREDO = "segredo.marca"
+
+
+def fixar_segredo(raiz, segredo: str) -> None:
+    """Grava a impressão do segredo na primeira subida; nas seguintes,
+    RECUSA se ela mudou.
+
+    TODO MARCADOR DE CPF SAI DO SEGREDO: o de quem pediu para ser apagado
+    (é ele que impede a pessoa de voltar na próxima planilha), o da conta
+    com senha, o da sessão. Com outro segredo nenhum casa mais — e nada
+    avisava. Trocar o segredo é possível, mas é uma migração, não uma
+    variável de ambiente editada.
+    """
+    import pathlib
+
+    caminho = pathlib.Path(raiz) / MARCA_DO_SEGREDO
+    marca = marcar_com(segredo, "impressão do segredo do portão")
+    try:
+        gravada = caminho.read_text("utf-8").strip()
+    except FileNotFoundError:
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.write_text(marca + "\n", "utf-8")
+        os.chmod(caminho, 0o600)
+        return
+    if not hmac.compare_digest(gravada, marca):
+        raise SegredoTrocado(
+            "PROTOCOL_SEGREDO não é o mesmo com que estes dados foram "
+            "gravados. Com outro segredo, quem pediu para ser apagado deixa "
+            "de ser reconhecido e pode voltar na próxima planilha, e ninguém "
+            "entra na própria conta. Restaure o segredo anterior. (Se a "
+            f"troca é intencional, é uma migração: não apague {caminho.name} "
+            "sem refazer os marcadores.)")
+
+
 def marcar_com(segredo, valor: str) -> str:
     """HMAC do valor com o segredo. Aceita `str` ou `bytes` no segredo."""
     if isinstance(segredo, str):

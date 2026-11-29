@@ -295,6 +295,18 @@ def atendivel(ent: "Entidade", cfg) -> Recusa | None:
 
     real = not ent.apelido.startswith(PREFIXO_DEMO)
     if not real:
+        # A DEMONSTRAÇÃO SÓ EXISTE EM ENSAIO (auditoria de 29/11/2026). Ela
+        # passa pelas três travas porque não tem dado pessoal — e era o
+        # NOME que dizia isso. Num servidor de produção, um sindicato de
+        # verdade criado como `demo-alguma-coisa` ficava sem a trava da
+        # região e sem a da auditoria, com gente de verdade dentro.
+        if not cfg.modo_ensaio:
+            return Recusa(
+                "demonstracao", 403,
+                "este servidor atende sindicatos de verdade, e entidade de "
+                f"demonstração (apelido começando com {PREFIXO_DEMO!r}) só "
+                "é atendida em modo ensaio",
+            )
         return None
 
     if cfg.modo_ensaio:
