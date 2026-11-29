@@ -40,6 +40,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import hmac
+import os
 import pathlib
 import secrets
 import sqlite3
