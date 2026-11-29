@@ -35,6 +35,7 @@ import logging
 import datetime as dt
 import pathlib
 import re
+import time
 from typing import Annotated
 
 from fastapi import (
@@ -261,7 +262,33 @@ class TetoDeCorpo:
         await send({"type": "http.response.body", "body": corpo})
 
 
+def origem_normalizada(endereco: str) -> str:
+    """O endereço como CHAVE de contagem.
+
+    IPv6 conta pelo BLOCO /64, não pelo endereço: quem tem IPv6 recebe um
+    bloco inteiro (18 quintilhões de endereços) e trocava de "origem" a cada
+    pedido — o teto por origem nunca enchia (auditoria de 29/11/2026). IPv4
+    fica como é. O que não é endereço volta igual: aqui não é lugar de
+    recusar ninguém.
+    """
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address((endereco or "").strip())
+    except ValueError:
+        return endereco
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 def _origem(pedido: Request, cfg: Config) -> str:
+    return origem_normalizada(_origem_crua(pedido, cfg))
+
+
+def _origem_crua(pedido: Request, cfg: Config) -> str:
     """Quem está pedindo, para a contagem por hora.
 
     O ENDEREÇO DO SOCKET MANDA, e o cabeçalho só entra quando quem fala com
@@ -348,6 +375,21 @@ class CabecalhosDeProtecao:
             (b"x-content-type-options", b"nosniff"),
             (b"x-frame-options", b"DENY"),
             (b"referrer-policy", b"no-referrer"),
+            # O QUE O NAVEGADOR PODE CARREGAR E PARA ONDE PODE FALAR: só
+            # daqui. Hoje não há por onde um texto de filiado virar script
+            # (o React escapa tudo); esta linha é para o dia em que houver —
+            # um script injetado leria o rascunho guardado no navegador e
+            # usaria a sessão de um gestor. `'unsafe-inline'` vale SÓ para
+            # estilo, que o React escreve no próprio elemento.
+            (b"content-security-policy",
+             b"default-src 'self'; script-src 'self'; "
+             b"style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+             b"font-src 'self' data:; connect-src 'self'; "
+             b"frame-src 'self' blob:; object-src 'none'; base-uri 'none'; "
+             b"frame-ancestors 'none'; form-action 'self'"),
+            # SEMPRE POR HTTPS, depois da primeira visita. O redirecionamento
+            # da hospedagem não protege quem digita o endereço sem o `https`.
+            (b"strict-transport-security", b"max-age=31536000"),
         ]
         if nao_indexar:
             self.extra.append((b"x-robots-tag", b"noindex, nofollow"))
@@ -527,18 +569,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------- diagnóstico
 
-    @app.get("/saude")
-    def saude(pedido: Request) -> dict:
-        # O ESTADO DO TRABALHO DE FUNDO VAI NA SAÚDE, e é o ponto inteiro
-        # deste checkpoint: um agendador que parou tem de aparecer em algum
-        # lugar que alguém olhe. `ok: false` quando alguma tarefa está
-        # atrasada — monitor que só confere se a porta responde não percebe
-        # que os avisos pararam.
-        # AGREGADO POR TAREFA, NÃO UMA LINHA POR SINDICATO. Esta rota não
-        # exige sessão, e uma linha por entidade entregava a um anônimo a
-        # lista de todos os clientes — informação comercial, e o apelido é
-        # a chave das rotas públicas. A pergunta que o monitor faz é "o
-        # trabalho parou?", e ela se responde sem nomear ninguém.
+    GUARDAR_A_SAUDE_POR = 30
+    _saude_guardada: dict = {"ate": 0.0, "valor": None}
+
+    def _estado_do_agendador() -> tuple[dict, int, int]:
         por_tarefa: dict[str, dict] = {
             t: {"tarefa": t, "entidades": 0, "atrasadas": 0,
                 "ultima_boa": None, "alguma_falhou": False}
@@ -580,6 +614,33 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     log.exception("estado do agendador falhou para %s",
                                   ent.apelido)
                     ilegivel += 1
+        return por_tarefa, ilegivel, atrasados
+
+    @app.get("/saude")
+    def saude(pedido: Request) -> dict:
+        # O ESTADO DO TRABALHO DE FUNDO VAI NA SAÚDE, e é o ponto inteiro
+        # deste checkpoint: um agendador que parou tem de aparecer em algum
+        # lugar que alguém olhe. `ok: false` quando alguma tarefa está
+        # atrasada — monitor que só confere se a porta responde não percebe
+        # que os avisos pararam.
+        # AGREGADO POR TAREFA, NÃO UMA LINHA POR SINDICATO. Esta rota não
+        # exige sessão, e uma linha por entidade entregava a um anônimo a
+        # lista de todos os clientes — informação comercial, e o apelido é
+        # a chave das rotas públicas. A pergunta que o monitor faz é "o
+        # trabalho parou?", e ela se responde sem nomear ninguém.
+        # GUARDADO POR ALGUNS SEGUNDOS. Esta rota é anônima, e a conta
+        # abaixo abre uma conexão com o banco POR SINDICATO: sem guardar,
+        # algumas dezenas de pedidos por segundo esgotavam as conexões e
+        # ninguém mais entrava (auditoria de 29/11/2026). O monitor pergunta
+        # a cada meio minuto; uma resposta de até 30 s atrás diz o mesmo.
+        agora_ = time.monotonic()
+        if _saude_guardada["ate"] > agora_:
+            por_tarefa, ilegivel, atrasados = _saude_guardada["valor"]
+        else:
+            por_tarefa, ilegivel, atrasados = _estado_do_agendador()
+            _saude_guardada.update(
+                ate=agora_ + GUARDAR_A_SAUDE_POR,
+                valor=(por_tarefa, ilegivel, atrasados))
         # O ENVIO DE E-MAIL PARADO É SAÚDE RUIM. Sem código ninguém entra,
         # e a tela de quem pede não pode dizer que falhou (seria dizer a um
         # anônimo que o CPF está no rol) — então é AQUI que aparece. A
@@ -960,9 +1021,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         try:
             correio.enviar(destino, codigo, ent.nome,
                            contas_.MINUTOS_DO_CODIGO)
-        except Exception:  # noqa: BLE001
-            log.exception("falha ao enviar código de conta ent=%s cpf=%s",
-                          ent.apelido, marca)
+        except Exception as falha:  # noqa: BLE001
+            # Só o TIPO: o texto de uma recusa de SMTP traz o endereço.
+            log.error("falha ao enviar código de conta ent=%s cpf=%s: %s",
+                      ent.apelido, marca, type(falha).__name__)
 
     @app.post("/api/conta/criar")
     def criar_conta(corpo: dict, pedido: Request) -> JSONResponse:

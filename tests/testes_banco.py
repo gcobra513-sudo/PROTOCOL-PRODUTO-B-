@@ -678,6 +678,39 @@ def teste_o_esquema_endurecido():
 TESTES.append(teste_o_esquema_endurecido)
 
 
+def teste_a_conexao_com_banco_de_fora_e_cifrada_e_tem_prazo():
+    """AUDITORIA DE 29/11/2026. O padrão da biblioteca é "cifra se der": com
+    alguém no caminho, a conexão cai para texto puro sem avisar — com o
+    dado de todo mundo e a senha do banco. Para banco FORA da máquina a
+    cifra é exigida; e toda conexão tem prazo, para um banco travado não
+    prender o servidor inteiro."""
+    from servidor import banco
+
+    fora = banco.parametros_de_conexao(
+        "postgresql://u:s@db.exemplo.supabase.co:5432/postgres")
+    checa(fora.get("sslmode") == "require", f"banco de fora sem cifra exigida: {fora}")
+    checa(int(fora.get("connect_timeout", 0)) > 0, f"sem prazo: {fora}")
+    forte = banco.parametros_de_conexao(
+        "postgresql://u:s@db.exemplo.supabase.co/postgres?sslmode=verify-full")
+    checa("sslmode" not in forte, f"passou por cima do verify-full: {forte}")
+    for fraco in ("disable", "allow", "prefer"):
+        try:
+            banco.parametros_de_conexao(
+                f"postgresql://u:s@db.exemplo.supabase.co/postgres?sslmode={fraco}")
+            checa(False, f"aceitou sslmode={fraco} para banco de fora")
+        except ValueError:
+            pass
+    for local in ("postgresql://postgres@/x?host=/tmp/pgb&port=54329",
+                  "postgresql://postgres@127.0.0.1:54329/x",
+                  "postgresql://postgres@localhost/x"):
+        checa("sslmode" not in banco.parametros_de_conexao(local),
+              f"exigiu cifra de banco local: {local}")
+    print("  ok     banco de fora: cifra exigida e prazo de conexão")
+
+
+TESTES.append(teste_a_conexao_com_banco_de_fora_e_cifrada_e_tem_prazo)
+
+
 def main() -> int:
     print("=" * 70)
     print("BANCO — isolamento entre entidades e trava de região")

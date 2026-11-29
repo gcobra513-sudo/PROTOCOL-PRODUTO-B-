@@ -11,3 +11,10 @@ dados_portal
 **/*.jsonl
 **/*.sqlite3*
 .env*
+
+# Segredos em qualquer pasta, não só na raiz.
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key

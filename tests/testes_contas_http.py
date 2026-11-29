@@ -430,6 +430,26 @@ def sessao_so_e_de_escritorio_se_o_codigo_foi_para_o_email_do_escritorio():
 
 
 @teste
+def a_saude_nao_bate_no_banco_a_cada_pedido():
+    """AUDITORIA DE 29/11/2026. `/saude` é anônima e abria uma conexão com o
+    banco POR SINDICATO a cada pedido: algumas dezenas por segundo esgotavam
+    as conexões, e ninguém mais entrava."""
+    from servidor import agenda
+
+    cliente, _entidade, _ = sindicato()
+    chamadas = []
+    original = agenda.estado
+    agenda.estado = lambda *a, **k: (chamadas.append(1), [])[1]
+    try:
+        for _ in range(6):
+            checa(cliente.get("/saude").status_code == 200, "saúde responde")
+    finally:
+        agenda.estado = original
+    checa(len(chamadas) <= 1,
+          f"seis pedidos de saúde em seguida foram {len(chamadas)} vezes ao agendador")
+
+
+@teste
 def varredura_nenhuma_rota_responde_a_conta_nao_verificada():
     """ROTA NOVA NASCE TRANCADA. Para cada rota do servidor, uma conta não
     verificada pede — e só as listadas aqui podem dizer 200."""

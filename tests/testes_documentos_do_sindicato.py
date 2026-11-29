@@ -416,6 +416,32 @@ def teste_pdf_ilegivel_vira_sobra_nao_erro():
     print("  ok     PDF quebrado não derruba o lote")
 
 
+def teste_o_teto_do_zip_cabe_na_memoria_da_maquina():
+    """AUDITORIA DE 29/11/2026. O teto era de 2 GB descompactados — guardados
+    em memória — numa máquina de 1 GB. Um zip honesto de 25 MB com PDFs
+    muito compressíveis derrubava o servidor sem querer. O envio aceita no
+    máximo 60 MB; o que descompacta para muito mais que isso não é lote de
+    sindicato."""
+    import io
+    import zipfile
+
+    from servidor import documentos_do_sindicato as lote
+
+    checa(lote.TETO_TOTAL <= 250 * 1024 * 1024,
+          f"o teto de descompactação é {lote.TETO_TOTAL // (1024 * 1024)} MB")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        for i in range(12):                       # 12 x 24 MB de zeros
+            z.writestr(f"{i}.pdf", b"\0" * (24 * 1024 * 1024))
+    checa(len(buffer.getvalue()) < 2 * 1024 * 1024, "o zip de teste é pequeno")
+    try:
+        lote.abrir_zip(buffer.getvalue())
+        checa(False, "um zip de 300 KB que vira 288 MB foi aceito")
+    except lote.ZipRecusado:
+        pass
+    print("  ok     o teto do zip cabe na memória")
+
+
 TESTES = [
     teste_cpf_no_nome_do_arquivo_casa,
     teste_cpf_no_texto_casa_quando_e_o_unico,
@@ -435,6 +461,7 @@ TESTES = [
     teste_a_pilha_do_que_nao_casou_e_o_produto,
     teste_varios_documentos_da_mesma_pessoa,
     teste_pdf_ilegivel_vira_sobra_nao_erro,
+    teste_o_teto_do_zip_cabe_na_memoria_da_maquina,
 ]
 
 
