@@ -1,0 +1,299 @@
+/**
+ * ESCRITÓRIOS PARCEIROS — a lista que o SINDICATO mantém.
+ *
+ * Quem contrata e dispensa escritório é o sindicato. Aqui o gestor vê quem
+ * está com ele, quem entra por cada escritório e de que ações cada um
+ * cuida; inclui um novo, põe e tira pessoas, e retira.
+ *
+ * UMA COISA DE CADA VEZ NA TELA: a lista, e um formulário só quando pedido.
+ * E toda ação que tira o acesso de alguém pede confirmação dizendo O QUE
+ * acontece — "os casos em aberto voltam para o sindicato" não se descobre
+ * depois.
+ */
+import { useEffect, useState } from "react";
+
+import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
+import * as api from "../lib/envio";
+import { conferirCpf, formatarCpf } from "../lib/validacao";
+
+export function Parceiros({ entidade, token }: { entidade: string; token: string }) {
+  const [visao, setVisao] = useState<api.VisaoDosEscritorios | null>(null);
+  const [erro, setErro] = useState("");
+  const [aviso, setAviso] = useState("");
+  const [versao, setVersao] = useState(0);
+  const [incluindo, setIncluindo] = useState(false);
+  const [aberto, setAberto] = useState("");
+  const [retirando, setRetirando] = useState("");
+  const [indo, setIndo] = useState(false);
+
+  useEffect(() => {
+    void api
+      .verEscritorios(entidade, token)
+      .then(setVisao)
+      .catch((e) => setErro(e instanceof Error ? e.message : "não foi possível abrir"));
+  }, [entidade, token, versao]);
+
+  async function fazer(corpo: Record<string, unknown>, dito: string) {
+    setErro("");
+    setAviso("");
+    setIndo(true);
+    try {
+      const r = await api.manterEscritorios(entidade, token, corpo);
+      setAviso(typeof r.devolvidos === "number" && r.devolvidos > 0
+        ? `${dito} ${r.devolvidos === 1 ? "1 caso em aberto voltou" : `${r.devolvidos} casos em aberto voltaram`} para você encaminhar a outro escritório.`
+        : dito);
+      setIncluindo(false);
+      setRetirando("");
+      setVersao((v) => v + 1);
+      return true;
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível gravar");
+      return false;
+    } finally {
+      setIndo(false);
+    }
+  }
+
+  if (!visao) {
+    return (
+      <Cartao titulo="Escritórios parceiros">
+        {erro ? <Aviso tom="alerta">{erro}</Aviso> : <p className="text-tinta/70">Abrindo…</p>}
+      </Cartao>
+    );
+  }
+
+  const rotuloDaAcao = (id: string) => visao.acoes.find((a) => a.acao === id)?.rotulo ?? id;
+  const livres = (meu: string) =>
+    visao.acoes.filter((a) => a.escritorio === null || a.escritorio === meu);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold text-tinta">Escritórios parceiros</h1>
+          <p className="mt-1 text-[15px] text-tinta/70">
+            {visao.escritorios.length === 0
+              ? "Nenhum escritório cadastrado ainda."
+              : visao.escritorios.length === 1
+                ? "1 escritório recebe os casos que você encaminha."
+                : `${visao.escritorios.length} escritórios recebem os casos que você encaminha.`}
+          </p>
+        </div>
+        {!incluindo ? (
+          <Botao tipo="principal" onClick={() => { setIncluindo(true); setAviso(""); }}>
+            Incluir escritório
+          </Botao>
+        ) : null}
+      </div>
+
+      {aviso ? <Aviso tom="bom">{aviso}</Aviso> : null}
+      {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
+
+      {incluindo ? (
+        <NovoEscritorio
+          acoes={livres("")}
+          indo={indo}
+          onCancelar={() => setIncluindo(false)}
+          onGravar={(corpo) => fazer({ ato: "incluir", ...corpo }, "Escritório incluído. A pessoa foi avisada por e-mail e já pode entrar.")}
+        />
+      ) : null}
+
+      {visao.escritorios.map((e) => (
+        <section key={e.id} className="rounded-xl bg-carta p-5 shadow-cartao sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold text-tinta">{e.nome}</h2>
+              {e.contato ? <p className="text-[15px] text-tinta/70">{e.contato}</p> : null}
+            </div>
+            <Botao tipo="secundario" tamanho="pequeno"
+                   onClick={() => setAberto(aberto === e.id ? "" : e.id)}>
+              {aberto === e.id ? "Fechar" : "Gerenciar"}
+            </Botao>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-3 gap-3 text-center">
+            {([
+              ["casos", e.casos],
+              ["aguardando o escritório", e.encaminhados],
+              ["com documento faltando", e.pendentes],
+            ] as [string, number][]).map(([rotulo, n]) => (
+              <div key={rotulo} className="rounded-lg bg-papel px-2 py-3">
+                <dd className="text-2xl font-semibold text-tinta">{n}</dd>
+                <dt className="text-[13px] leading-tight text-tinta/70">{rotulo}</dt>
+              </div>
+            ))}
+          </dl>
+
+          <p className="mt-4 text-[15px] text-tinta">
+            <span className="text-tinta/60">Cuida de: </span>
+            {e.acoes.length ? e.acoes.map(rotuloDaAcao).join(" · ") : "nenhuma ação ainda"}
+          </p>
+          <p className="mt-1 text-[15px] text-tinta">
+            <span className="text-tinta/60">Entram por ele: </span>
+            {(e.pessoas ?? []).map((p) => p.email).join(" · ")}
+          </p>
+
+          {aberto === e.id ? (
+            <div className="mt-5 space-y-5 border-t border-borda pt-5">
+              <div>
+                <h3 className="font-semibold text-tinta">Ações de que ele cuida</h3>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {livres(e.id).length === 0 ? (
+                    <p className="text-[15px] text-tinta/70">Todas as ações já estão com outro escritório.</p>
+                  ) : null}
+                  {livres(e.id).map((a) => {
+                    const dele = e.acoes.includes(a.acao);
+                    return (
+                      <button
+                        key={a.acao}
+                        type="button"
+                        aria-pressed={dele}
+                        disabled={indo}
+                        onClick={() =>
+                          void fazer({
+                            ato: "acoes", id: e.id,
+                            acoes: dele ? e.acoes.filter((x) => x !== a.acao) : [...e.acoes, a.acao],
+                          }, "Ações atualizadas.")
+                        }
+                        className={
+                          "min-h-[44px] rounded-full border px-4 text-[15px] font-medium sm:min-h-[36px] " +
+                          (dele ? "border-acento bg-acento text-carta" : "border-borda bg-carta text-tinta hover:bg-papel")
+                        }
+                      >
+                        {a.rotulo}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="font-semibold text-tinta">Quem entra por este escritório</h3>
+                <ul className="mt-2 space-y-2">
+                  {(e.pessoas ?? []).map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-borda px-3 py-2">
+                      <span className="min-w-0 break-all text-[15px] text-tinta">
+                        {p.email} <span className="text-tinta/60">· CPF {p.cpf}</span>
+                      </span>
+                      <Botao tipo="secundario" tamanho="pequeno"
+                             disabled={indo || (e.pessoas ?? []).length === 1}
+                             title={(e.pessoas ?? []).length === 1 ? "É a única pessoa: ponha outra antes" : undefined}
+                             onClick={() => void fazer({ ato: "tirar_pessoa", id: e.id, pessoa: p.id }, "Pessoa retirada: ela não entra mais.")}>
+                        Tirar
+                      </Botao>
+                    </li>
+                  ))}
+                </ul>
+                <NovaPessoa indo={indo}
+                            onGravar={(cpf, email) => fazer({ ato: "por_pessoa", id: e.id, cpf, email }, "Pessoa incluída e avisada por e-mail.")} />
+              </div>
+
+              <div className="rounded-lg border border-alerta/30 p-4">
+                {retirando === e.id ? (
+                  <>
+                    <p className="text-[15px] text-tinta">
+                      <strong>Retirar {e.nome}?</strong> Quem entra por ele deixa de entrar agora.{" "}
+                      {e.casos - e.completos > 0
+                        ? `${e.casos - e.completos === 1 ? "1 caso em aberto volta" : `${e.casos - e.completos} casos em aberto voltam`} para você encaminhar a outro escritório.`
+                        : "Ele não tem caso em aberto."}{" "}
+                      O que já foi concluído fica no histórico.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Botao tipo="principal" tamanho="pequeno" disabled={indo}
+                             onClick={() => void fazer({ ato: "retirar", id: e.id }, `${e.nome} não é mais parceiro.`)}>
+                        Sim, retirar
+                      </Botao>
+                      <Botao tipo="secundario" tamanho="pequeno" onClick={() => setRetirando("")}>
+                        Cancelar
+                      </Botao>
+                    </div>
+                  </>
+                ) : (
+                  <Botao tipo="secundario" tamanho="pequeno" onClick={() => setRetirando(e.id)}>
+                    Retirar este escritório
+                  </Botao>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function NovaPessoa({ indo, onGravar }: { indo: boolean; onGravar: (cpf: string, email: string) => Promise<boolean> }) {
+  const [cpf, setCpf] = useState("");
+  const [email, setEmail] = useState("");
+  const doCpf = cpf ? conferirCpf(cpf) : [];
+  const pronto = cpf.length > 0 && doCpf.length === 0 && /^[^@\s]+@[^@\s]+\.[^@\s.]{2,}$/.test(email.trim());
+  return (
+    <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+      <Campo rotulo="CPF da pessoa" inputMode="numeric" placeholder="000.000.000-00"
+             valor={formatarCpf(cpf)} onChange={(v) => setCpf(formatarCpf(v))} problemas={doCpf} />
+      <Campo rotulo="E-mail dela" type="email" inputMode="email" placeholder="nome@escritorio.com.br"
+             valor={email} onChange={setEmail} />
+      <Botao tipo="secundario" disabled={!pronto || indo}
+             onClick={() => void onGravar(cpf, email.trim()).then((ok) => { if (ok) { setCpf(""); setEmail(""); } })}>
+        Incluir pessoa
+      </Botao>
+    </div>
+  );
+}
+
+function NovoEscritorio({
+  acoes, indo, onCancelar, onGravar,
+}: {
+  acoes: api.AcaoATriar[];
+  indo: boolean;
+  onCancelar: () => void;
+  onGravar: (corpo: Record<string, unknown>) => Promise<boolean>;
+}) {
+  const [nome, setNome] = useState("");
+  const [contato, setContato] = useState("");
+  const [cpf, setCpf] = useState("");
+  const [email, setEmail] = useState("");
+  const [escolhidas, setEscolhidas] = useState<string[]>([]);
+  const doCpf = cpf ? conferirCpf(cpf) : [];
+  const pronto = nome.trim().length > 1 && cpf.length > 0 && doCpf.length === 0
+    && /^[^@\s]+@[^@\s]+\.[^@\s.]{2,}$/.test(email.trim());
+  return (
+    <Cartao titulo="Incluir escritório"
+            explicacao="O escritório só verá os filiados que você encaminhar a ele.">
+      <Campo rotulo="Nome do escritório" obrigatorio valor={nome} onChange={setNome} />
+      <Campo rotulo="Contato (telefone ou e-mail geral)" valor={contato} onChange={setContato} />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Campo rotulo="CPF de quem vai entrar" obrigatorio inputMode="numeric" placeholder="000.000.000-00"
+               valor={formatarCpf(cpf)} onChange={(v) => setCpf(formatarCpf(v))} problemas={doCpf} />
+        <Campo rotulo="E-mail dessa pessoa" obrigatorio type="email" inputMode="email"
+               valor={email} onChange={setEmail}
+               ajuda="O código de acesso dela chega aqui." />
+      </div>
+      {acoes.length ? (
+        <div>
+          <p className="text-[15px] font-medium text-tinta">De que ações ele cuida? (pode marcar depois)</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {acoes.map((a) => {
+              const marcada = escolhidas.includes(a.acao);
+              return (
+                <button key={a.acao} type="button" aria-pressed={marcada}
+                        onClick={() => setEscolhidas(marcada ? escolhidas.filter((x) => x !== a.acao) : [...escolhidas, a.acao])}
+                        className={"min-h-[44px] rounded-full border px-4 text-[15px] font-medium sm:min-h-[36px] " +
+                          (marcada ? "border-acento bg-acento text-carta" : "border-borda bg-carta text-tinta hover:bg-papel")}>
+                  {a.rotulo}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Botao tipo="principal" disabled={!pronto || indo}
+               onClick={() => void onGravar({ nome: nome.trim(), contato: contato.trim(), cpf, email: email.trim(), acoes: escolhidas })}>
+          {indo ? "Gravando..." : "Incluir"}
+        </Botao>
+        <Botao tipo="secundario" onClick={onCancelar}>Cancelar</Botao>
+      </div>
+    </Cartao>
+  );
+}

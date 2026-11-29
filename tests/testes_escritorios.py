@@ -574,6 +574,80 @@ TESTES.extend([
 ])
 
 
+def teste_o_sindicato_mantem_a_lista_de_escritorios_parceiros():
+    """29/11/2026. O cadastro dos escritórios era um arquivo escrito à mão
+    por quem opera. Quem contrata e dispensa escritório é o SINDICATO: ele
+    inclui, põe e tira pessoas, diz de que ações cada um cuida, e retira."""
+    secao("os escritórios parceiros, mantidos pelo sindicato")
+    pasta = pasta_nova(cadastro=None)
+    base = {A, B, C}
+
+    def criar(nome="Escritório Novo (fictício)", **mais):
+        return esc.incluir(pasta, nome=nome, contato="c@novo.invalid",
+                           acoes=mais.pop("acoes", ["ACAO-1"]),
+                           cpf=mais.pop("cpf", ADV_1),
+                           email=mais.pop("email", "adv@novo.invalid"),
+                           nao_pode=base, **mais)
+
+    novo = criar()
+    checa(novo.id == "escritorio-novo-ficticio" and novo.pessoas == {ADV_1: "adv@novo.invalid"}
+          and esc.cadastrados(pasta) == (novo,), f"incluir: {novo}")
+    modo = (pasta / esc.CADASTRO).stat().st_mode & 0o777
+    checa(modo == 0o600, f"o cadastro ficou legível por outros: {oct(modo)}")
+
+    # O QUE NÃO ENTRA, e cada recusa deixa o cadastro como estava.
+    for fazer, por_que in (
+        (lambda: criar(nome="  "), "sem nome"),
+        (lambda: criar(), "o mesmo escritório duas vezes"),
+        (lambda: criar(nome="Outro (fictício)"), "a mesma pessoa em dois escritórios"),
+        (lambda: criar(nome="Outro (fictício)", cpf=ADV_2, acoes=["ACAO-1"]),
+         "a mesma ação com dois escritórios"),
+        (lambda: criar(nome="Outro (fictício)", cpf=A, acoes=[]),
+         "um FILIADO cadastrado como pessoa do escritório"),
+        (lambda: criar(nome="Outro (fictício)", cpf="123", acoes=[]), "CPF inválido"),
+        (lambda: criar(nome="Outro (fictício)", cpf=ADV_2, email="sem-arroba", acoes=[]),
+         "e-mail inválido"),
+    ):
+        checa(_recusa(fazer) != "", f"aceitou: {por_que}")
+        checa(esc.cadastrados(pasta) == (novo,), f"a recusa ({por_que}) mexeu no cadastro")
+
+    # PESSOAS e AÇÕES.
+    esc.por_pessoa(pasta, novo.id, cpf=ADV_2, email="Dois@Novo.invalid", nao_pode=base)
+    checa(esc.por_id(pasta, novo.id).pessoas == {ADV_1: "adv@novo.invalid",
+                                                ADV_2: "dois@novo.invalid"}, "pôr pessoa")
+    checa(_recusa(lambda: esc.por_pessoa(pasta, novo.id, cpf=B, email="b@x.invalid",
+                                         nao_pode=base)) != "", "pôs filiado no escritório")
+    checa(esc.tirar_pessoa(pasta, novo.id, ADV_1) is True
+          and esc.de_quem(pasta, ADV_1) is None and esc.de_quem(pasta, ADV_2).id == novo.id,
+          "tirar pessoa")
+    checa(_recusa(lambda: esc.tirar_pessoa(pasta, novo.id, ADV_2)) != "",
+          "tirou a ÚLTIMA pessoa: o escritório ficaria sem ninguém para receber")
+    esc.mudar_acoes(pasta, novo.id, ["ACAO-2"])
+    checa(esc.responsavel_por(pasta, "ACAO-2").id == novo.id
+          and esc.responsavel_por(pasta, "ACAO-1") is None, "mudar as ações")
+
+    # RETIRAR: os casos em aberto voltam para o sindicato; o completo fica.
+    encaminhar(pasta, [A, B], acao="ACAO-2", escritorio=novo.id)
+    esc.situar(pasta, B, "ACAO-2", escritorio=novo.id, situacao=esc.COMPLETO,
+               quem="adv")
+    saiu = esc.retirar(pasta, novo.id, quem="gestor-de-teste")
+    checa(saiu == {"devolvidos": 1, "completos": 1}, f"retirar: {saiu}")
+    checa(esc.cadastrados(pasta) == () and esc.de_quem(pasta, ADV_2) is None,
+          "o escritório retirado continua entrando")
+    abertos = {(c.cpf, c.situacao) for c in esc.todos(pasta)}
+    checa(abertos == {(B, esc.COMPLETO)}, f"depois de retirar: {abertos}")
+    checa(_recusa(lambda: esc.retirar(pasta, novo.id, quem="g")) != "", "retirar duas vezes")
+
+    # CADASTRO TORTO não é consertado por cima: recusa.
+    (pasta / esc.CADASTRO).write_text("{ isto não é json", "utf-8")
+    checa(_recusa(lambda: criar(nome="Outro (fictício)")) != "",
+          "gravou por cima de um cadastro que não deu para ler")
+    print("  ok     incluir, pessoas, ações, retirar — e o que não entra")
+
+
+TESTES.append(teste_o_sindicato_mantem_a_lista_de_escritorios_parceiros)
+
+
 def main() -> int:
     print("=" * 70)
     print("ESCRITÓRIOS — o encaminhamento do filiado, e o retorno")

@@ -19,6 +19,16 @@ primary_region = "gru"
   # O endereço público. Trocar pelos do domínio próprio quando houver.
   PROTOCOL_ORIGENS = "https://protocol-producao.fly.dev"
   PROTOCOL_PORTAL = "https://protocol-producao.fly.dev"
+  # O E-MAIL, pelo Resend. Aqui só o que NÃO é segredo. Faltam dois, que
+  # quem opera põe direto no painel do Fly, em Secrets:
+  #   PROTOCOL_SMTP_SENHA      a chave do Resend
+  #   PROTOCOL_SMTP_REMETENTE  o endereço do domínio próprio (ex.: portal@…)
+  # Enquanto o remetente for o de baixo, NENHUM e-mail sai: `.invalid` não
+  # existe, por norma. O servidor sobe, e `/saude` diz que o envio falha.
+  PROTOCOL_SMTP_HOST = "smtp.resend.com"
+  PROTOCOL_SMTP_PORTA = "587"
+  PROTOCOL_SMTP_USUARIO = "resend"
+  PROTOCOL_SMTP_REMETENTE = "falta-configurar@exemplo.invalid"
 
 [mounts]
   source = "protocol_dados"

@@ -5452,6 +5452,78 @@ def teste_o_escritorio_nao_enche_a_caixa_do_filiado():
     print("  ok     seis marcações do escritório: e-mails ao filiado no teto")
 
 
+def teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal():
+    """29/11/2026. O gestor inclui o escritório pelo painel; a pessoa dele
+    entra na hora, pelo código no e-mail que o gestor cadastrou; o gestor
+    retira, e ela não entra mais. Ninguém além do gestor mexe nisso."""
+    entidade = "demo-parc-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    rota = f"/api/entidade/{entidade}/escritorios"
+    g = lambda: _gestor(cliente, entidade)  # noqa: E731
+
+    novo = {"ato": "incluir", "nome": "Escritório Parceiro (fictício)",
+            "contato": "contato@parceiro.invalid", "acoes": ["GIFA-2006"],
+            "cpf": ADV_A, "email": "adv@parceiro.invalid"}
+    checa(cliente.post(rota, json=novo).status_code == 401, "sem sessão incluiu")
+    checa(cliente.post(rota, json=novo,
+                       headers=_de(cliente, A, entidade)).status_code == 403,
+          "o FILIADO incluiu um escritório")
+    r = cliente.post(rota, json={**novo, "cpf": A}, headers=g())
+    checa(r.status_code == 422, f"filiado virou pessoa de escritório: {r.status_code}")
+    r = cliente.post(rota, json={**novo, "cpf": B}, headers=g())
+    checa(r.status_code == 422, f"o GESTOR virou pessoa de escritório: {r.status_code}")
+    r = cliente.post(rota, json={**novo, "acoes": ["ACAO-QUE-NAO-EXISTE"]}, headers=g())
+    checa(r.status_code == 422, f"ação fora do catálogo: {r.status_code}")
+    r = cliente.post(rota, json=novo, headers=g())
+    checa(r.status_code == 200, f"incluir: {r.status_code} {r.text[:200]}")
+    ident = r.json()["id"]
+
+    visto = cliente.get(rota, headers=g()).json()["escritorios"]
+    checa(len(visto) == 1 and visto[0]["nome"] == novo["nome"]
+          and [p["email"] for p in visto[0]["pessoas"]] == ["adv@parceiro.invalid"]
+          and ADV_A not in str(visto),
+          f"a lista do gestor: {visto}")
+
+    # A PESSOA DO ESCRITÓRIO ENTRA, sem ninguém de fora mexer em arquivo.
+    papeis = cliente.get("/api/acesso/papeis",
+                         headers=_de(cliente, ADV_A, entidade)).json()
+    checa(papeis.get("escritorio") is True, f"a pessoa nova não entra: {papeis}")
+    checa(cliente.post(rota, json={"ato": "retirar", "id": ident},
+                       headers=_de(cliente, ADV_A, entidade)).status_code == 403,
+          "o ESCRITÓRIO mexeu no cadastro de escritórios")
+
+    # Pôr e tirar pessoa; mudar as ações.
+    r = cliente.post(rota, json={"ato": "por_pessoa", "id": ident, "cpf": ADV_B,
+                                 "email": "outra@parceiro.invalid"}, headers=g())
+    checa(r.status_code == 200, f"pôr pessoa: {r.status_code} {r.text[:160]}")
+    pessoas = cliente.get(rota, headers=g()).json()["escritorios"][0]["pessoas"]
+    da_primeira = [p["id"] for p in pessoas if p["email"] == "adv@parceiro.invalid"][0]
+    r = cliente.post(rota, json={"ato": "tirar_pessoa", "id": ident,
+                                 "pessoa": da_primeira}, headers=g())
+    checa(r.status_code == 200, f"tirar pessoa: {r.status_code} {r.text[:160]}")
+    r = cliente.post("/api/acesso/codigo", json={"entidade": entidade, "cpf": ADV_A})
+    checa("codigo_do_ensaio" not in r.json(), "quem foi tirada ainda recebe código")
+    r = cliente.post(rota, json={"ato": "acoes", "id": ident, "acoes": []}, headers=g())
+    checa(r.status_code == 200 and r.json()["acoes"] == [], f"ações: {r.text[:160]}")
+    cliente.post(rota, json={"ato": "acoes", "id": ident, "acoes": ["GIFA-2006"]},
+                 headers=g())
+
+    # RETIRAR: o caso em aberto volta para o sindicato, e a pessoa não entra.
+    cliente.post(f"/api/entidade/{entidade}/encaminhamentos",
+                 json={"acao": "GIFA-2006", "escritorio": ident}, headers=g())
+    r = cliente.post(rota, json={"ato": "retirar", "id": ident}, headers=g())
+    checa(r.status_code == 200 and r.json() == {"devolvidos": 1, "completos": 0},
+          f"retirar: {r.status_code} {r.text[:200]}")
+    depois = cliente.get(rota, headers=g()).json()
+    checa(depois["escritorios"] == []
+          and [a["a_encaminhar"] for a in depois["acoes"] if a["acao"] == "GIFA-2006"] == [1],
+          f"depois de retirar: {depois}")
+    r = cliente.post("/api/acesso/codigo", json={"entidade": entidade, "cpf": ADV_B})
+    checa("codigo_do_ensaio" not in r.json(), "o escritório retirado ainda recebe código")
+    print("  ok     o gestor inclui, mantém e retira o escritório parceiro")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -5798,6 +5870,7 @@ TESTES = [
     teste_o_escritorio_ve_num_lugar_so_os_sindicatos_que_o_contrataram,
     teste_o_correio_fora_nao_derruba_o_encaminhamento,
     teste_o_escritorio_nao_enche_a_caixa_do_filiado,
+    teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

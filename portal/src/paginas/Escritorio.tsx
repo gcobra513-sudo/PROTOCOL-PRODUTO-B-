@@ -654,7 +654,7 @@ export function Escritorio({
   if (secao === "sindicatos") {
     return (
       <div className="space-y-5">
-        {titulo("Meus sindicatos", "Quem contratou este escritório.")}
+        {titulo("Sindicatos parceiros", "Quem contratou este escritório.")}
         <div className="grid gap-4 md:grid-cols-2">
           {dados.sindicatos.map((x) => {
             const dele = dados.casos.filter((c) => c.entidade === x.entidade);

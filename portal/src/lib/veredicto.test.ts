@@ -174,6 +174,8 @@ describe("as áreas do portal", () => {
     // pergunta o que perguntaria por telefone. É área dele, não do gestor.
     expect([...TELAS]).toEqual([
       "cadastro", "area", "acoes", "processos", "atendimento", "painel",
+      // "Escritórios parceiros", do sindicato, entrou em 29/11/2026.
+      "parceiros",
       // A do ESCRITÓRIO contratado entrou em 26/11/2026: é dele, de mais ninguém.
       "escritorio", "tribunais", "casos", "sindicatos",
     ]);

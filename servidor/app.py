@@ -3004,9 +3004,111 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "a_encaminhar": sum(1 for c in participam
                                     if (c, ident) not in com_caso),
             })
-        return {"entidade": ent.apelido,
-                "escritorios": escritorios.resumo(pasta),
-                "acoes": acoes}
+        # QUEM ENTRA POR CADA UM, para o gestor conferir e tirar. O CPF vai
+        # mascarado; o `id` aponta a pessoa sem carregar o CPF.
+        cadastro_deles = {e.id: e for e in escritorios.cadastrados(pasta)}
+        lista = []
+        for linha in escritorios.resumo(pasta):
+            dele = cadastro_deles[linha["id"]]
+            lista.append({**linha, "pessoas": [
+                {"id": portao.marcar_cpf(c), "cpf": _cpf_mascarado(c),
+                 "email": m} for c, m in dele.pessoas.items()]})
+        return {"entidade": ent.apelido, "escritorios": lista, "acoes": acoes}
+
+    @app.post("/api/entidade/{apelido}/escritorios")
+    def manter_escritorios(apelido: str, pedido: Request,
+                           corpo: dict = Body(default_factory=dict)) -> dict:
+        """O SINDICATO MANTÉM OS ESCRITÓRIOS PARCEIROS: inclui, põe e tira
+        pessoa, diz de que ações cada um cuida, e retira.
+
+        É O GESTOR QUEM DÁ ESTA ENTRADA — a pessoa do escritório vai ver
+        documentos de filiados. Por isso: só gestor; o CPF não pode ser de
+        filiado nem de gestor (`escritorios._pessoa`); a ação tem de ser do
+        catálogo do sindicato; e cada mudança fica registrada com quem fez.
+        """
+        ent = _gestor_de(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        pasta = ent.pasta(cfg.raiz)
+        ato = str(corpo.get("ato") or "")
+        ident = str(corpo.get("id") or "")
+
+        def nao_pode() -> set[str]:
+            gestores = {validacao.so_digitos(c)
+                        for c in rol.carregar_gestores(pasta).por_cpf}
+            return gestores | ingestao.cpfs_da_base(
+                cfg.banco_url if cfg.tem_banco else "", ent.apelido, pasta)
+
+        def acoes_pedidas() -> list[str]:
+            pedidas = corpo.get("acoes") or []
+            validas = _rotulos_das_acoes(ent)
+            if not isinstance(pedidas, list) or any(
+                    str(a) not in validas for a in pedidas):
+                raise _problema(422, "ação que não é do catálogo deste "
+                                     "sindicato")
+            return [str(a) for a in pedidas]
+
+        _auditar(ent, f"escritorios_{ato}"[:40], quem_hash=quem)
+        try:
+            if ato == "incluir":
+                novo = escritorios.incluir(
+                    pasta, nome=str(corpo.get("nome") or ""),
+                    contato=str(corpo.get("contato") or ""),
+                    acoes=acoes_pedidas(), cpf=str(corpo.get("cpf") or ""),
+                    email=str(corpo.get("email") or ""), nao_pode=nao_pode())
+                _convidar(ent, novo, novo.pessoas.values())
+                log.info("escritório incluído ent=%s id=%s", ent.apelido, novo.id)
+                return {"id": novo.id, "nome": novo.nome}
+            if ato == "por_pessoa":
+                email = str(corpo.get("email") or "")
+                dele = escritorios.por_pessoa(
+                    pasta, ident, cpf=str(corpo.get("cpf") or ""),
+                    email=email, nao_pode=nao_pode())
+                _convidar(ent, dele, [email.strip().lower()])
+                return {"id": dele.id, "pessoas": len(dele.pessoas)}
+            if ato == "tirar_pessoa":
+                dele = escritorios.por_id(pasta, ident)
+                alvo = next((c for c in (dele.pessoas if dele else {})
+                             if portao.marcar_cpf(c)
+                             == str(corpo.get("pessoa") or "")), None)
+                if alvo is None:
+                    raise _problema(404, "esta pessoa não entra por este "
+                                         "escritório")
+                escritorios.tirar_pessoa(pasta, ident, alvo)
+                # QUEM SAIU NÃO CONTINUA DENTRO com a sessão que já tinha.
+                portao.esquecer(ent.apelido, alvo)
+                return {"id": ident}
+            if ato == "acoes":
+                dele = escritorios.mudar_acoes(pasta, ident, acoes_pedidas())
+                return {"id": dele.id, "acoes": list(dele.acoes)}
+            if ato == "retirar":
+                dele = escritorios.por_id(pasta, ident)
+                saiu = escritorios.retirar(pasta, ident, quem=quem)
+                for cpf_dele in (dele.pessoas if dele else {}):
+                    portao.esquecer(ent.apelido, cpf_dele)
+                log.info("escritório retirado ent=%s id=%s devolvidos=%d",
+                         ent.apelido, ident, saiu["devolvidos"])
+                return saiu
+        except escritorios.Recusado as e:
+            raise _problema(422, str(e)) from None
+        raise _problema(422, "pedido que não existe")
+
+    def _convidar(ent: entidades.Entidade, dele, emails) -> None:
+        """Avisa a pessoa do escritório de que já pode entrar. Favor, não
+        condição: o cadastro vale mesmo se o e-mail não sair."""
+        for destino in emails:
+            try:
+                correio.enviar_mensagem(
+                    destino,
+                    f"{ent.nome}: seu escritório foi cadastrado no portal",
+                    f"O {ent.nome} cadastrou o escritório {dele.nome} como "
+                    f"parceiro, e você como uma das pessoas que entram por "
+                    f"ele.\n\nPara entrar, abra {cfg.portal or 'o portal'} "
+                    f"e peça o código de acesso com o seu CPF: ele chega "
+                    f"neste e-mail.\n\nVocê verá apenas os casos que o "
+                    f"sindicato encaminhar ao seu escritório.")
+            except Exception as falha:  # noqa: BLE001
+                log.error("convite ao escritório não saiu ent=%s: %s",
+                          ent.apelido, type(falha).__name__)
 
     @app.post("/api/entidade/{apelido}/encaminhamentos")
     def encaminhar_ao_escritorio(apelido: str, corpo: dict,

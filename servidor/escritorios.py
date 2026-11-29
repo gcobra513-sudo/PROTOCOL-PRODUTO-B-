@@ -126,7 +126,14 @@ def cadastrados(pasta_entidade: pathlib.Path) -> tuple[Escritorio, ...]:
     try:
         bruto = json.loads(
             (pasta_entidade / CADASTRO).read_text(encoding="utf-8"))
-        itens = bruto["escritorios"]
+        return _dos_itens(bruto["escritorios"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ()
+
+
+def _dos_itens(itens) -> tuple[Escritorio, ...]:
+    """A lista do arquivo, conferida INTEIRA. Vazio se algo não serve."""
+    try:
         if not isinstance(itens, list):
             return ()
         saida: list[Escritorio] = []
@@ -156,8 +163,183 @@ def cadastrados(pasta_entidade: pathlib.Path) -> tuple[Escritorio, ...]:
                 pessoas=pessoas,
             ))
         return tuple(saida)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return ()
+
+
+# ------------------------------------------- o sindicato mantém o cadastro
+#
+# QUEM CONTRATA E DISPENSA ESCRITÓRIO É O SINDICATO (29/11/2026). Até aqui o
+# cadastro era um arquivo escrito à mão por quem opera o servidor — e cada
+# troca de escritório dependia de nós. Agora o gestor inclui, põe e tira
+# pessoas, diz de que ações cada um cuida, e retira.
+#
+# TODA MUDANÇA É CONFERIDA INTEIRA ANTES DE GRAVAR, pela mesma função que
+# lê (`_dos_itens`): o que ela não aceitaria ler não é gravado. E um
+# cadastro que não deu para ler NÃO é consertado por cima — recusa, porque
+# gravar por cima apagaria os escritórios que estavam na parte torta.
+
+def _para_mudar(pasta_entidade: pathlib.Path) -> list[Escritorio]:
+    caminho = pasta_entidade / CADASTRO
+    if not caminho.exists():
+        return []
+    try:
+        itens = json.loads(caminho.read_text(encoding="utf-8"))["escritorios"]
+    except (OSError, ValueError, KeyError, TypeError):
+        itens = None
+    lidos = _dos_itens(itens)
+    if itens is None or (itens and not lidos):
+        raise Recusado(
+            "o cadastro de escritórios deste sindicato não pôde ser lido. "
+            "Avise quem administra o portal antes de mudar qualquer coisa.")
+    return list(lidos)
+
+
+def _gravar(pasta_entidade: pathlib.Path, lista: list[Escritorio]) -> None:
+    itens = [{"id": e.id, "nome": e.nome, "contato": e.contato,
+              "acoes": list(e.acoes),
+              "pessoas": [{"cpf": c, "email": m} for c, m in e.pessoas.items()]}
+             for e in lista]
+    if lista and len(_dos_itens(itens)) != len(lista):
+        raise Recusado("o cadastro ficaria inválido com esta mudança")
+    de_quem_e: dict[str, str] = {}
+    for e in lista:
+        for acao in e.acoes:
+            if acao in de_quem_e:
+                raise Recusado(
+                    "esta ação já está com outro escritório. Tire-a de lá "
+                    "antes de passá-la a este.")
+            de_quem_e[acao] = e.id
+    pasta_entidade.mkdir(parents=True, exist_ok=True)
+    provisorio = pasta_entidade / (CADASTRO + ".novo")
+    fd = os.open(provisorio, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, json.dumps({"escritorios": itens}, ensure_ascii=False,
+                                indent=1).encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(provisorio, 0o600)
+    provisorio.replace(pasta_entidade / CADASTRO)
+
+
+def _id_do_nome(nome: str) -> str:
+    import unicodedata
+
+    plano = unicodedata.normalize("NFKD", nome)
+    plano = "".join(c for c in plano if not unicodedata.combining(c)).lower()
+    ident = re.sub(r"[^a-z0-9]+", "-", plano).strip("-")[:49].strip("-")
+    if not _ID.match(ident):
+        raise Recusado("o nome do escritório precisa ter letras ou números")
+    return ident
+
+
+def _pessoa(cpf: str, email: str, nao_pode) -> tuple[str, str]:
+    digitos = validacao.so_digitos(cpf)
+    email = (email or "").strip().lower()
+    if not validacao.cpf_valido(digitos):
+        raise Recusado("o CPF da pessoa do escritório não confere")
+    if not validacao.EMAIL.match(email):
+        raise Recusado("o e-mail da pessoa do escritório não é válido")
+    # QUEM É FILIADO OU GESTOR NÃO VIRA "PESSOA DO ESCRITÓRIO". O código de
+    # acesso deste CPF passaria a ir para o e-mail digitado aqui: a pessoa
+    # perderia a entrada dela, e quem recebe o e-mail ganharia uma.
+    if digitos in nao_pode:
+        raise Recusado(
+            "este CPF é de um filiado ou de um gestor deste sindicato, e "
+            "não pode ser cadastrado como pessoa do escritório")
+    return digitos, email
+
+
+def incluir(pasta_entidade: pathlib.Path, *, nome: str, contato: str,
+            acoes, cpf: str, email: str, nao_pode) -> Escritorio:
+    """Um escritório novo, já com a primeira pessoa que entra por ele."""
+    nome = (nome or "").strip()[:120]
+    if not nome:
+        raise Recusado("diga o nome do escritório")
+    digitos, email = _pessoa(cpf, email, nao_pode)
+    novo = Escritorio(id=_id_do_nome(nome), nome=nome,
+                      contato=(contato or "").strip()[:200],
+                      acoes=tuple(dict.fromkeys(str(a) for a in acoes or [])),
+                      pessoas={digitos: email})
+    with deposito.travada(pasta_entidade, deposito.TRAVA_DO_APAGAMENTO):
+        lista = _para_mudar(pasta_entidade)
+        if any(e.id == novo.id for e in lista):
+            raise Recusado("já existe um escritório com este nome")
+        if any(digitos in e.pessoas for e in lista):
+            raise Recusado("esta pessoa já entra por outro escritório")
+        _gravar(pasta_entidade, lista + [novo])
+    return novo
+
+
+def _trocar(pasta_entidade: pathlib.Path, ident: str, mudar) -> Escritorio:
+    with deposito.travada(pasta_entidade, deposito.TRAVA_DO_APAGAMENTO):
+        lista = _para_mudar(pasta_entidade)
+        for i, e in enumerate(lista):
+            if e.id == ident:
+                lista[i] = mudar(e, lista)
+                _gravar(pasta_entidade, lista)
+                return lista[i]
+    raise Recusado("este escritório não está no cadastro")
+
+
+def por_pessoa(pasta_entidade: pathlib.Path, ident: str, *, cpf: str,
+               email: str, nao_pode) -> Escritorio:
+    digitos, email = _pessoa(cpf, email, nao_pode)
+
+    def mudar(e: Escritorio, lista) -> Escritorio:
+        if any(digitos in o.pessoas for o in lista if o.id != ident):
+            raise Recusado("esta pessoa já entra por outro escritório")
+        return Escritorio(e.id, e.nome, e.contato, e.acoes,
+                          {**e.pessoas, digitos: email})
+
+    return _trocar(pasta_entidade, ident, mudar)
+
+
+def tirar_pessoa(pasta_entidade: pathlib.Path, ident: str, cpf: str) -> bool:
+    digitos = validacao.so_digitos(cpf)
+
+    def mudar(e: Escritorio, _lista) -> Escritorio:
+        if digitos not in e.pessoas:
+            raise Recusado("esta pessoa não entra por este escritório")
+        if len(e.pessoas) == 1:
+            raise Recusado(
+                "é a única pessoa deste escritório: sem ela ninguém recebe "
+                "os casos. Ponha outra antes, ou retire o escritório.")
+        return Escritorio(e.id, e.nome, e.contato, e.acoes,
+                          {c: m for c, m in e.pessoas.items() if c != digitos})
+
+    _trocar(pasta_entidade, ident, mudar)
+    return True
+
+
+def mudar_acoes(pasta_entidade: pathlib.Path, ident: str, acoes) -> Escritorio:
+    novas = tuple(dict.fromkeys(str(a) for a in acoes or []))
+    return _trocar(
+        pasta_entidade, ident,
+        lambda e, _l: Escritorio(e.id, e.nome, e.contato, novas, e.pessoas))
+
+
+def retirar(pasta_entidade: pathlib.Path, ident: str, *, quem: str) -> dict:
+    """O escritório deixa de ser parceiro. Quem entrava por ele não entra
+    mais, e OS CASOS EM ABERTO VOLTAM PARA O SINDICATO — desfeitos, para o
+    gestor encaminhar a outro. O que já estava completo fica no histórico:
+    aquele trabalho foi feito."""
+    with deposito.travada(pasta_entidade, deposito.TRAVA_DO_APAGAMENTO):
+        lista = _para_mudar(pasta_entidade)
+        if not any(e.id == ident for e in lista):
+            raise Recusado("este escritório não está no cadastro")
+        dele = [c for c in _estado(pasta_entidade).values()
+                if c.escritorio == ident]
+        devolvidos = 0
+        for c in dele:
+            if c.situacao != COMPLETO:
+                _anexar(pasta_entidade, {
+                    "ato": "desfeito", "quando": _agora(), "cpf": c.cpf,
+                    "acao": c.acao, "quem": quem})
+                devolvidos += 1
+        _gravar(pasta_entidade, [e for e in lista if e.id != ident])
+    return {"devolvidos": devolvidos, "completos": len(dele) - devolvidos}
 
 
 def de_quem(pasta_entidade: pathlib.Path, cpf: str) -> Escritorio | None:

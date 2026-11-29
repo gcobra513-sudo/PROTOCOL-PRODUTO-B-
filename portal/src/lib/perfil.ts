@@ -63,6 +63,8 @@ export function telaDeChegada(papeis: Papeis | null, tela: Tela): Tela {
     return tela;
   }
   if (so("gestor") && DE_FILIADO.includes(tela)) return "painel";
+  if (!papeis.gestor && tela === "parceiros")
+    return papeis.escritorio ? "escritorio" : "area";
   if (so("filiado") && tela === "painel") return "area";
   return tela;
 }
