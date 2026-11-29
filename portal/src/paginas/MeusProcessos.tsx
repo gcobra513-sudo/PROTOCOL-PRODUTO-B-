@@ -21,7 +21,7 @@ import { useEffect, useState } from "react";
 
 import { Aviso, Cartao } from "../componentes/ui";
 import { sessaoMorreu } from "../lib/sessao";
-import { Portao } from "./Portao";
+import { Entrada } from "./Entrada";
 import * as api from "../lib/envio";
 import { formatarProcesso } from "../lib/validacao";
 
@@ -61,10 +61,10 @@ export function MeusProcessos({
 
   if (!token) {
     return (
-      <Portao
+      <Entrada
         entidade={entidade}
         titulo="Meus processos"
-        explicacao="Veja o que andou nos processos que você informou. Sem senha: o código vai para o e-mail que o seu sindicato tem em cadastro."
+        explicacao="Veja o que andou nos processos que você informou."
         onToken={onToken}
       />
     );

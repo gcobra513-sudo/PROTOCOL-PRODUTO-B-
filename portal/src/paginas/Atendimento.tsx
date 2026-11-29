@@ -10,7 +10,7 @@
 import { Conversa } from "../componentes/Conversa";
 import { Cartao } from "../componentes/ui";
 import * as api from "../lib/envio";
-import { Portao } from "./Portao";
+import { Entrada } from "./Entrada";
 
 const ABERTURA = [
   "Olá. Sou o Proto, o assistente automático do portal: respondo na hora, com o que está no seu cadastro.",
@@ -45,7 +45,7 @@ export function Atendimento({
 }) {
   if (!token) {
     return (
-      <Portao
+      <Entrada
         entidade={entidade}
         titulo="Pergunte ao Proto"
         explicacao="Pergunte pelos seus processos, pelos seus documentos e pelo que falta. Para responder sobre você, precisamos confirmar que é você."

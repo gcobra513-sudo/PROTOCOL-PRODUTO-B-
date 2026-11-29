@@ -31,12 +31,15 @@ export function Entrar({
   entidade,
   temToken,
   onToken,
+  onCriarConta,
 }: {
   cpf: string;
   onCpf: (v: string) => void;
   entidade: string;
   temToken: boolean;
   onToken: (token: string) => void;
+  /** Leva a quem o sindicato NÃO tem o e-mail para criar a própria conta. */
+  onCriarConta?: () => void;
 }) {
   const [tocado, setTocado] = useState(false);
   const [pedido, setPedido] = useState<api.CodigoPedido | null>(null);
@@ -176,6 +179,22 @@ export function Entrar({
       )}
 
       {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
+
+      {/* QUEM O SINDICATO NÃO ALCANÇA: o código acima vai para o e-mail que
+          o sindicato tem. Sem e-mail lá, ele nunca chega — e a pessoa
+          ficava esperando. A saída é a conta própria. */}
+      {onCriarConta && !temToken ? (
+        <p className="text-[16px] text-tinta/80">
+          O código não chega, ou o sindicato não tem o seu e-mail?{" "}
+          <button
+            type="button"
+            onClick={onCriarConta}
+            className="min-h-[44px] font-semibold text-acento underline"
+          >
+            Crie a sua conta com o seu e-mail
+          </button>
+        </p>
+      ) : null}
     </Cartao>
   );
 }

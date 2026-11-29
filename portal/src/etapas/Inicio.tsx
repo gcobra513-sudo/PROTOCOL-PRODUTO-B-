@@ -14,10 +14,10 @@ import { Aviso, Botao, Cartao } from "../componentes/ui";
 
 const PASSOS = [
   {
-    titulo: "Você entra sem senha",
+    titulo: "Você entra na sua conta",
     texto:
-      "Digita o CPF e recebe um código de seis dígitos no e-mail que o " +
-      "sindicato tem em cadastro. Sem senha para criar, nem para esquecer.",
+      "Cria a sua conta com o seu CPF, o seu e-mail e uma senha. Ou, se " +
+      "preferir, recebe um código no e-mail que o sindicato tem em cadastro.",
   },
   {
     titulo: "Conta quem é e desde quando é filiado",

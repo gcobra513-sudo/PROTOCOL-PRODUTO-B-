@@ -365,9 +365,9 @@ export function ParaOFiliado({ onPrivacidade }: { onPrivacidade: () => void }) {
 
       <Secao titulo="Como funciona para você">
         <div className="grid gap-4 md:grid-cols-3">
-          <Quadro icone={<KeyRound className={icone} aria-hidden="true" />} titulo="Entra sem senha">
-            Você digita o CPF e recebe um código no e-mail que o seu sindicato
-            tem em cadastro. Nada para decorar.
+          <Quadro icone={<KeyRound className={icone} aria-hidden="true" />} titulo="Cria a sua conta">
+            Com o seu CPF, o seu e-mail e uma senha. Se o sindicato já tem o
+            seu e-mail, dá para entrar só com um código, sem senha.
           </Quadro>
           <Quadro icone={<Camera className={icone} aria-hidden="true" />} titulo="Manda os documentos por foto">
             Comprovante, sentença, certidão. Foto do papel serve.

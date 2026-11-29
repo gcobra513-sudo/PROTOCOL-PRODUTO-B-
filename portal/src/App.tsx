@@ -35,6 +35,7 @@ import { GUIA, GuiaDaDemo } from "./paginas/GuiaDaDemo";
 import { Landing } from "./paginas/Landing";
 import { ParaOFiliado, ParaOSindicato } from "./paginas/Publica";
 import { MeusProcessos } from "./paginas/MeusProcessos";
+import { ContaNaoVerificada } from "./paginas/Entrada";
 import { MinhaArea } from "./paginas/MinhaArea";
 import { MinhasAcoes } from "./paginas/MinhasAcoes";
 import { Painel } from "./paginas/Painel";
@@ -164,6 +165,10 @@ export function App() {
   // O que quem entrou É, dito pelo servidor. Nulo: ninguém entrou, ou ainda
   // não se sabe — e aí o menu mostra tudo.
   const [papeis, setPapeis] = useState<Papeis | null>(null);
+  // A CONTA COM SENHA AINDA NÃO VERIFICADA. O servidor recusa a ela tudo o
+  // que o sindicato sabe sobre a pessoa; a tela pergunta antes, para mostrar
+  // o que falta em vez de quatro recusas.
+  const [semVerificar, setSemVerificar] = useState(false);
   const [rascunho, setRascunho] = useState<Rascunho>(RASCUNHO_VAZIO);
   const [recibo, setRecibo] = useState<api.Recibo | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -266,9 +271,13 @@ export function App() {
   useEffect(() => {
     if (!token) {
       setPapeis(null);
+      setSemVerificar(false);
       return;
     }
     let vale = true;
+    void api.estadoDaConta(token).then((e) => {
+      if (vale) setSemVerificar(e !== null && e.conta && !e.verificada);
+    });
     void api.verPapeis(token).then((p) => {
       if (!vale) return;
       setPapeis(p);
@@ -455,6 +464,10 @@ export function App() {
             tudo no seu aparelho e não consulta nada. Peça ao sindicato o
             endereço do portal.
           </Aviso>
+        ) : semVerificar && ["area", "acoes", "processos", "atendimento"].includes(tela) ? (
+          // ANTES das áreas do filiado: a conta ainda não verificada vê o
+          // que falta, em vez de quatro telas recusadas pelo servidor.
+          <ContaNaoVerificada onEnviar={() => irPara("cadastro")} />
         ) : tela === "acoes" ? (
           // `key={token}`: outra sessão é outra pessoa, e a área recomeça do
           // zero. Sem isso, o que a anterior viu ficaria na memória da área
@@ -592,6 +605,7 @@ export function App() {
 
             {etapa === 0 ? (
               <Entrar
+                onCriarConta={() => irPara("area")}
                 cpf={rascunho.identificacao.cpf}
                 onCpf={(v) => {
                   // TROCOU O CPF DEPOIS DE ALGUÉM TER ENTRADO: é outra

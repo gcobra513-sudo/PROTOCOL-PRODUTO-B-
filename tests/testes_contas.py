@@ -258,6 +258,22 @@ def os_limites_de_pedido(c, raiz):
 
 
 @teste
+def pedido_que_ninguem_confirmou_nao_fica_para_sempre(c, raiz):
+    """A rota que cria pedido é ANÔNIMA. Sem poda, o arquivo cresceria para
+    sempre com pedidos de qualquer um — cada um com o e-mail que digitaram."""
+    import datetime as dt
+
+    c.pedir(ENT, A, "ana@exemplo.invalid", BOA, origem="o1")
+    RELOGIO["agora"] = dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)
+    c.pedir(ENT, B, "bia@exemplo.invalid", BOA, origem="o2")
+    with sqlite3.connect(raiz / contas.ARQUIVO) as cx:
+        emails = [r[0] for r in cx.execute("select email from pedidos")]
+        origens = cx.execute("select count(*) from origens").fetchone()[0]
+    checa(emails == ["bia@exemplo.invalid"], f"o pedido vencido ficou: {emails}")
+    checa(origens == 1, f"a contagem de origem de duas horas atrás ficou: {origens}")
+
+
+@teste
 def quem_pede_para_sair_some_daqui(c, raiz):
     criar(c)
     criar(c, cpf=B, email="bia@exemplo.invalid")

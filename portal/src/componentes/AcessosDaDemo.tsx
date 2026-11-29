@@ -88,8 +88,9 @@ export function AcessosDaDemo({
       </ul>
       {erro ? <p className="mt-2 text-sm text-alerta">{erro}</p> : null}
       <p className="mt-2 text-sm">
-        No portal de verdade cada pessoa entra com o próprio CPF e um código
-        que chega no e-mail cadastrado pelo sindicato. Aqui tudo é fictício.
+        No portal de verdade o filiado cria a própria conta, com e-mail e
+        senha; gestor e escritório entram com um código que chega no e-mail
+        cadastrado pelo sindicato. Aqui tudo é fictício.
       </p>
     </div>
   );

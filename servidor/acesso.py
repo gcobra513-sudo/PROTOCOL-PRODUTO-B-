@@ -113,6 +113,11 @@ class SessaoInvalida(PermissionError):
 class Sessao:
     entidade: str
     cpf_hash: str
+    #: Esta sessão nasceu de uma CONTA (CPF + senha), e não do código que
+    #: vai para o e-mail que o sindicato cadastrou. A diferença importa: a
+    #: conta pode não ser verificada, e sessão de conta nunca é de gestor
+    #: nem de escritório.
+    por_conta: bool = False
 
 
 def _agora() -> dt.datetime:
@@ -162,6 +167,13 @@ class Portao:
         self._caminho = raiz / ARQUIVO
         with self._conectar() as cx:
             cx.executescript(ESQUEMA)
+            # A coluna nasceu depois (29/11/2026). `CREATE TABLE IF NOT
+            # EXISTS` não mexe em tabela que já existe, e um arquivo antigo
+            # ficaria sem ela — toda sessão viraria erro.
+            colunas = {l[1] for l in cx.execute("PRAGMA table_info(sessoes)")}
+            if "por_conta" not in colunas:
+                cx.execute("ALTER TABLE sessoes ADD COLUMN por_conta "
+                           "INTEGER NOT NULL DEFAULT 0")
 
     def _conectar(self) -> sqlite3.Connection:
         cx = sqlite3.connect(self._caminho, timeout=10, isolation_level=None)
@@ -406,13 +418,33 @@ class Portao:
         ainda_nao_enviou = " AND usado_em IS NULL" if para_enviar else ""
         with self._conectar() as cx:
             linha = cx.execute(
-                "SELECT entidade, cpf_hash FROM sessoes "
+                "SELECT entidade, cpf_hash, por_conta FROM sessoes "
                 "WHERE token_hash = ? AND expira_em >= ?" + ainda_nao_enviou,
                 (self.marcar(token or ""), agora),
             ).fetchone()
         if linha is None:
             raise SessaoInvalida("sessão inválida ou expirada")
-        return Sessao(entidade=linha[0], cpf_hash=linha[1])
+        return Sessao(entidade=linha[0], cpf_hash=linha[1],
+                      por_conta=bool(linha[2]))
+
+    def abrir_para(self, entidade: str, cpf: str) -> str:
+        """Abre uma sessão para quem entrou com a SENHA da própria conta.
+
+        Não confere nada: quem chama já conferiu a senha em `contas.py`. A
+        sessão sai marcada `por_conta`, e é essa marca que o resto do
+        servidor usa para não tratá-la como a de quem provou o e-mail do
+        sindicato.
+        """
+        agora = _agora()
+        token = secrets.token_urlsafe(32)
+        with self._conectar() as cx:
+            cx.execute(
+                "INSERT INTO sessoes (token_hash, entidade, cpf_hash, "
+                "criado_em, expira_em, por_conta) VALUES (?, ?, ?, ?, ?, 1)",
+                (self.marcar(token), entidade, self.marcar_cpf(cpf),
+                 _iso(agora),
+                 _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO))))
+        return token
 
     def encerrar_sessao(self, token: str) -> None:
         """"Sair". Apaga a sessão no servidor: tirar o token só da tela

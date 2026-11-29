@@ -25,7 +25,7 @@ import { useEffect, useState } from "react";
 
 import { Aviso, Cartao } from "../componentes/ui";
 import { sessaoMorreu } from "../lib/sessao";
-import { Portao } from "./Portao";
+import { Entrada } from "./Entrada";
 import { ComQuemEsta } from "../componentes/ComQuemEsta";
 import * as api from "../lib/envio";
 import {
@@ -276,10 +276,10 @@ export function MinhasAcoes({
 
   if (!token) {
     return (
-      <Portao
+      <Entrada
         entidade={entidade}
         titulo="Minhas ações"
-        explicacao="Veja de quais ações você faz parte e o que cabe em cada uma. Sem senha: o código vai para o e-mail que o seu sindicato tem em cadastro."
+        explicacao="Veja de quais ações você faz parte e o que cabe em cada uma."
         onToken={onToken}
       />
     );
