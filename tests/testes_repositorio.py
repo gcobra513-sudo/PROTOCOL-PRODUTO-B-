@@ -860,6 +860,20 @@ def t_toda_rota_que_mostra_gente_deixa_registro():
           f"dispensa de rota que não existe mais: {set(DISPENSADAS) - usadas}")
 
 
+def t_o_volume_de_producao_tem_copia_de_seguranca():
+    """AUDITORIA DE 29/11/2026, item 7. O diário e as contas moram no volume
+    do Fly, e o banco não os refaz. A retenção da fotografia diária fica
+    escrita no `fly.toml`, e não numa configuração feita à mão e esquecida."""
+    import re
+
+    texto = (RAIZ / "fly.toml").read_text(encoding="utf-8")
+    achado = re.search(r"^\s*snapshot_retention\s*=\s*(\d+)", texto, re.M)
+    checa(achado is not None and int(achado.group(1)) >= 7,
+          "fly.toml sem `snapshot_retention` de pelo menos 7 dias")
+    checa("Cópia de segurança" in (RAIZ / "docs" / "hospedagem.md").read_text("utf-8"),
+          "docs/hospedagem.md não diz como voltar a cópia")
+
+
 TESTES = [
     ("as dependências estão travadas, com impressão digital",
      t_as_dependencias_estao_travadas),
@@ -897,6 +911,8 @@ TESTES = [
      t_nada_que_demora_roda_na_linha_que_atende_todo_mundo),
     ("toda rota que mostra gente deixa registro",
      t_toda_rota_que_mostra_gente_deixa_registro),
+    ("o volume de produção tem cópia de segurança",
+     t_o_volume_de_producao_tem_copia_de_seguranca),
 ]
 
 

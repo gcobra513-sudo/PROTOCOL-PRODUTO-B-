@@ -23,6 +23,11 @@ primary_region = "gru"
 [mounts]
   source = "protocol_dados"
   destination = "/dados"
+  # A CÓPIA DE SEGURANÇA DO VOLUME. O Fly tira uma fotografia por dia; aqui
+  # está por quantos dias ela fica. No volume moram o diário (que é a
+  # autoridade sobre quem enviou o quê), o rol, as contas e as sessões — o
+  # que o banco e o cofre não refazem. Como voltar: docs/hospedagem.md.
+  snapshot_retention = 14
 
 [http_service]
   internal_port = 8080

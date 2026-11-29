@@ -42,6 +42,7 @@ import os
 import pathlib
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 
 from .entidades import APELIDO, Entidade
@@ -390,6 +391,35 @@ class NoS3:
         self._s3.put_object(Bucket=self._balde, Key=chave, Body=corpo,
                             ContentType="application/pdf")
 
+    def _gravar_todos(self, prefixo: str, arquivos: dict[str, bytes]) -> None:
+        """Grava o conjunto INTEIRO, ou nada dele.
+
+        A nuvem falha no meio — é rede. Cada arquivo é tentado três vezes;
+        se mesmo assim um não entra, os que já entraram SAEM e o erro sobe.
+        Sem isto ficava metade de um envio na pasta, com a linha do diário
+        dizendo o envio todo: o conjunto misturado, com cara de inteiro,
+        que o cabeçalho deste arquivo diz que não pode existir.
+        """
+        gravados: list[str] = []
+        try:
+            for nome, corpo in arquivos.items():
+                for tentativa in range(3):
+                    try:
+                        self._gravar(prefixo + nome, corpo)
+                        break
+                    except Exception:  # noqa: BLE001
+                        if tentativa == 2:
+                            raise
+                        time.sleep(0.2 * (tentativa + 1))
+                gravados.append(prefixo + nome)
+        except Exception:
+            for chave in gravados:
+                try:
+                    self._s3.delete_object(Bucket=self._balde, Key=chave)
+                except Exception:  # noqa: BLE001
+                    pass        # o que sobrar, o verificador acusa
+            raise
+
     def nomes(self, ent: Entidade, cpf: str) -> list[str]:
         _conferir(ent, cpf)
         prefixo = self._atual(ent, cpf)
@@ -428,8 +458,7 @@ class NoS3:
                 self._s3.delete_object(Bucket=self._balde, Key=chave)
             substituiu = guarda.rstrip("/")[len(ent.apelido) + 1:]
 
-        for nome, corpo in arquivos.items():
-            self._gravar(atual + nome, corpo)
+        self._gravar_todos(atual, arquivos)
         return substituiu
 
     def acrescentar(self, ent: Entidade, cpf: str, nome: str,
@@ -447,8 +476,7 @@ class NoS3:
         prefixo = self._espera(ent, cpf)
         for chave in self._chaves(prefixo):
             self._s3.delete_object(Bucket=self._balde, Key=chave)
-        for nome, corpo in arquivos.items():
-            self._gravar(prefixo + nome, corpo)
+        self._gravar_todos(prefixo, arquivos)
 
     def a_espera(self, ent: Entidade, cpf: str) -> dict[str, bytes]:
         _conferir(ent, cpf)
