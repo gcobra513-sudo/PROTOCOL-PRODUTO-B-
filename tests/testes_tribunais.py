@@ -352,6 +352,171 @@ def uma_leitura_por_dia_basta():
               "no dia seguinte, precisa")
 
 
+@teste
+def a_fonte_de_exemplo_e_declaradamente_ficticia():
+    """A demonstração precisa mostrar um julgamento lido do tribunal, e não
+    pode pôr o nome de um tribunal de verdade em dado inventado. Existe UM
+    tribunal de mentira, com o nome que o catálogo fictício usa."""
+    checa("FICTÍCIO" in tribunais.DE_EXEMPLO, "o nome diz que é fictício")
+    checa(tribunais.tem_fonte(tribunais.DE_EXEMPLO) and tribunais.tem_fonte("STJ")
+          and not tribunais.tem_fonte("STF")
+          and not tribunais.tem_fonte("Tribunal Qualquer"), "quem tem fonte")
+    lido = tribunais.TemaLido(tribunais.DE_EXEMPLO, "9002", "julgado",
+                              "Mérito Julgado", "2026-11-16", "2026-11-27",
+                              "", "Q", "")
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        tribunais.guardar(raiz, tribunais.DE_EXEMPLO, [lido],
+                          lido_em="2026-11-28T06:00:00+00:00", fonte="FICTÍCIA")
+        checa([f.name for f in (raiz / "tribunais").iterdir()] == ["EXEMPLO.json"],
+              "o arquivo tem nome curto e fixo, não o nome por extenso")
+        checa(tribunais.carregar(raiz, tribunais.DE_EXEMPLO).temas == [lido], "volta")
+        checa(tribunais.carregar(raiz, "STJ") is None, "não se confunde com o STJ")
+
+
+@teste
+def o_julgamento_do_tribunal_substitui_a_noticia_velha_do_mesmo_tema():
+    """O catálogo dizia "afetado há 12 dias" e isso era novidade. O tribunal
+    julgou ontem: a notícia do tema passa a ser o julgamento — uma só, e não
+    as duas lado a lado."""
+    from servidor import vigia
+
+    ent = _sindicato_do_fisco()
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        ent.pasta(raiz).mkdir(parents=True)
+        # No catálogo real o 1.302 foi afetado em 18/12/2024.
+        antes = vigia.da_entidade(ent, raiz, hoje="2024-12-25")
+        do_tema = [n for n in antes["novidades"] if n["rotulo"].endswith("Tema 1.302")]
+        checa([n["evento"] for n in do_tema] == ["afetado"], f"antes: {do_tema}")
+        tribunais.guardar(raiz, "STJ", [
+            _tema("1302", "julgado", "Mérito Julgado", "2024-12-18", "2024-12-24")],
+            lido_em="2024-12-25T06:00:00+00:00", fonte="x")
+        depois = vigia.da_entidade(ent, raiz, hoje="2024-12-25")
+        do_tema = [n for n in depois["novidades"] if n["rotulo"].endswith("Tema 1.302")]
+        checa([(n["evento"], n.get("do_tribunal")) for n in do_tema] == [("julgado", True)],
+              f"depois: {do_tema}")
+
+
+@teste
+def o_radar_mostra_tema_novo_que_pode_interessar():
+    """Tema que NÃO está no catálogo, com fato recente, cuja questão fala de
+    servidor. É sugestão para uma pessoa olhar — por isso diz QUE PALAVRA o
+    trouxe, e não afirma que serve a ninguém."""
+    def t(numero, situacao, palavra, afetado, julgado, questao, assuntos=""):
+        return tribunais.TemaLido("STJ", numero, situacao, palavra, afetado,
+                                  julgado, "", questao, "", assuntos)
+
+    lidos = [
+        t("2001", "afetado", "Afetado", "2026-11-20", "",
+          "Definir se a gratificação de desempenho se estende aos SERVIDORES inativos."),
+        t("2002", "julgado", "Mérito Julgado", "2025-01-10", "2026-11-25",
+          "Termo inicial da prescrição.", "10219- Servidor Público Civil, 10288- Aposentadoria"),
+        t("2003", "afetado", "Afetado", "2026-11-22", "",
+          "Tráfico de entorpecentes: quantidade e natureza da droga."),
+        t("2004", "afetado", "Afetado", "2026-01-05", "",
+          "Reajuste de servidores públicos federais."),
+        t("2005", "cancelado", "Cancelado", "2026-11-21", "",
+          "Aposentadoria de servidor."),
+        t("1302", "julgado", "Mérito Julgado", "2024-12-18", "2026-11-27",
+          "Execução individual de sentença coletiva por servidor."),
+        t("2006", "afetado", "Afetado", "2026-11-23", "",
+          "Disparidade de armas no processo penal."),
+    ]
+    achados = tribunais.radar(lidos, fora_do_catalogo_de={("STJ", "1302")},
+                              hoje="2026-11-28")
+    checa([a["numero"] for a in achados] == ["2002", "2001"],
+          f"só o novo, recente e que casa, do mais recente para o mais antigo: "
+          f"{[a['numero'] for a in achados]}")
+    um = achados[0]
+    checa(um["evento"] == "julgado" and um["data"] == "2026-11-25"
+          and um["tribunal"] == "STJ" and um["situacao"] == "Mérito Julgado",
+          f"o fato: {um}")
+    checa("servidor" in um["casou"] and "aposentadoria" in um["casou"],
+          f"diz o que o trouxe (aqui, pelos assuntos): {um['casou']}")
+    checa("2006" not in [a["numero"] for a in achados],
+          "palavra é palavra INTEIRA: `disparidade` não é `paridade`")
+
+
+@teste
+def julgamento_sem_data_entra_no_radar_pelo_dia_em_que_foi_visto():
+    """O STJ marca "Mérito Julgado" e às vezes só preenche a data dias
+    depois (em 27/11/2026 eram 4 temas assim). Pela data do tribunal esse
+    tema parece afetado há um ano e ficaria FORA do radar justo na semana em
+    que foi julgado. Vale o dia em que a nossa leitura viu a mudança."""
+    antes = [tribunais.TemaLido("STJ", "1322", "afetado", "Afetado", "2025-03-01",
+                                "", "", "Remoção de professores do magistério.", "")]
+    depois = [tribunais.TemaLido("STJ", "1322", "julgado", "Mérito Julgado",
+                                 "2025-03-01", "", "", "Remoção de professores do magistério.", "")]
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        checa(tribunais.vistos(raiz, "STJ") == {}, "sem registro, nada visto")
+        tribunais.registrar_mudancas(raiz, "STJ", tribunais.mudancas(antes, depois),
+                                     visto_em="2026-11-27")
+        v = tribunais.vistos(raiz, "STJ")
+        checa(v == {("STJ", "1322"): ("julgado", "2026-11-27")}, f"vistos: {v}")
+        sem = tribunais.radar(depois, fora_do_catalogo_de=set(), hoje="2026-11-28")
+        com = tribunais.radar(depois, fora_do_catalogo_de=set(), hoje="2026-11-28",
+                              vistos=v)
+        checa(sem == [], "pela data do tribunal, não entraria")
+        checa([(a["numero"], a["evento"], a["data"], a.get("data_da_leitura"))
+               for a in com] == [("1322", "julgado", "2026-11-27", True)],
+              f"com o registro, entra — e diz que a data é a da leitura: {com}")
+        # A DATA DO TRIBUNAL, QUANDO EXISTE, MANDA. Um tema afetado há três
+        # dias, que a leitura só viu hoje, é "afetado há três dias" — a data
+        # da leitura só entra onde o tribunal não deu nenhuma. (Na primeira
+        # versão ela passava por cima, e a tela dizia "afetado hoje".)
+        novo = [tribunais.TemaLido("STJ", "2001", "afetado", "Afetado", "2026-11-25",
+                                   "", "", "Gratificação de servidores.", "")]
+        tribunais.registrar_mudancas(raiz, "STJ", tribunais.mudancas([], novo),
+                                     visto_em="2026-11-28")
+        r = tribunais.radar(novo, fora_do_catalogo_de=set(), hoje="2026-11-28",
+                            vistos=tribunais.vistos(raiz, "STJ"))
+        checa([(a["data"], a.get("data_da_leitura")) for a in r] == [("2026-11-25", None)],
+              f"a data do tribunal manda: {r}")
+        # Registrar de novo o mesmo fato não o rejuvenesce.
+        tribunais.registrar_mudancas(raiz, "STJ", tribunais.mudancas(antes, depois),
+                                     visto_em="2026-12-20")
+        checa(tribunais.vistos(raiz, "STJ")[("STJ", "1322")][1] == "2026-11-27",
+              "o mesmo evento visto de novo guarda a PRIMEIRA data")
+
+
+@teste
+def o_radar_chega_junto_com_as_teses_e_a_leitura_antiga_ainda_abre():
+    from servidor import vigia
+    import json as _json
+
+    ent = _sindicato_do_fisco()
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        ent.pasta(raiz).mkdir(parents=True)
+        checa(vigia.da_entidade(ent, raiz, hoje="2026-11-28")["radar"] == [],
+              "sem leitura, radar vazio")
+        tribunais.guardar(raiz, "STJ", [
+            tribunais.TemaLido("STJ", "2001", "afetado", "Afetado", "2026-11-20",
+                               "", "", "Gratificação de servidores inativos.", "", ""),
+            _tema("1302", "julgado", "Mérito Julgado", "2024-12-18", "2026-11-27"),
+        ], lido_em="2026-11-28T06:00:00+00:00", fonte="https://exemplo.invalid/t.csv")
+        radar = vigia.da_entidade(ent, raiz, hoje="2026-11-28")["radar"]
+        checa([r["numero"] for r in radar] == ["2001"],
+              f"o tema do catálogo (1302) não é radar: {radar}")
+        # Uma leitura guardada ANTES de existir o campo `assuntos` ainda abre.
+        arq = raiz / "tribunais" / "STJ.json"
+        bruto = _json.loads(arq.read_text(encoding="utf-8"))
+        for tema in bruto["temas"]:
+            tema.pop("assuntos", None)
+        arq.write_text(_json.dumps(bruto), encoding="utf-8")
+        checa(len(tribunais.carregar(raiz, "STJ").temas) == 2, "leitura antiga abre")
+
+
+@teste
+def os_assuntos_do_arquivo_sao_lidos():
+    corpo = arquivo(linha(1, "Afetado", "2026-01-10")).replace(
+        b'"S1";"";"";""', b'"S1";"10219- Servidor P\xc3\xbablico Civil";"";""')
+    checa(tribunais.ler_stj(corpo)[0].assuntos == "10219- Servidor Público Civil",
+          f"assuntos: {tribunais.ler_stj(corpo)[0].assuntos!r}")
+
+
 def main() -> int:
     print("=" * 70)
     print("TRIBUNAIS — a leitura do que o STJ publica sobre os temas")

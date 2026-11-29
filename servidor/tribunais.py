@@ -41,7 +41,9 @@ import json
 import os
 import pathlib
 import re
-from dataclasses import asdict, dataclass
+import datetime as dt
+import unicodedata
+from dataclasses import asdict, dataclass, fields, replace
 
 #: O que o STJ escreve → as poucas palavras que o resto do sistema entende.
 #: O QUE NÃO ESTÁ AQUI É "outra". Acrescentar uma linha é decisão, tomada
@@ -65,7 +67,7 @@ _COLUNAS = ("tipoPrecedente", "numeroPrecedente", "dataPrimeiraAfetacao",
             "questaoSubmetidaAJulgamento", "teseFirmada")
 
 _DATA = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
-_TRIBUNAL = re.compile(r"^[A-Z]{2,6}\Z")
+_TRIBUNAL = re.compile(r"^[A-Z]{2,8}\Z")
 
 PASTA = "tribunais"
 
@@ -87,6 +89,13 @@ class TemaLido:
     publicado_em: str
     questao: str
     tese: str
+    #: Os assuntos que o tribunal atribui ao tema ("10219- Servidor Público
+    #: Civil, …"). Só o radar usa. Vazio em leitura guardada antes de o campo
+    #: existir.
+    assuntos: str = ""
+
+
+_CAMPOS = frozenset(f.name for f in fields(TemaLido))
 
 
 @dataclass(frozen=True)
@@ -176,14 +185,26 @@ def ler_stj(corpo: bytes) -> list[TemaLido]:
                                "dataPublicacaoAcordao", numero),
             questao=(bruta.get("questaoSubmetidaAJulgamento") or "").strip(),
             tese=_tese(bruta.get("teseFirmada", "")),
+            # Coluna OPCIONAL: se o STJ a tirar, o radar fica cego, mas a
+            # leitura do que importa (situação, datas, tese) continua.
+            assuntos=(bruta.get("Assuntos") or "").strip(),
         )
         # O ARQUIVO REPETE TEMA (29 vezes em 27/11/2026), com as duas linhas
         # iguais no que importa. Repetição que concorda é uma só. A que
         # discorda derruba a leitura: escolher uma seria sortear qual
         # situação é a verdadeira.
-        if numero in temas and temas[numero] != lido:
-            raise FonteIlegivel(
-                f"o tema {numero} aparece duas vezes, com dados diferentes")
+        if numero in temas:
+            ja = temas[numero]
+            # Os assuntos podem variar entre as linhas repetidas sem que o
+            # FATO mude; juntam-se. O resto tem de ser idêntico.
+            if replace(ja, assuntos="") != replace(lido, assuntos=""):
+                raise FonteIlegivel(
+                    f"o tema {numero} aparece duas vezes, com dados diferentes")
+            if lido.assuntos and lido.assuntos not in ja.assuntos:
+                lido = replace(lido, assuntos=", ".join(
+                    x for x in (ja.assuntos, lido.assuntos) if x))
+            else:
+                lido = ja
         temas[numero] = lido
     if not temas:
         raise FonteIlegivel("o arquivo do STJ veio sem nenhum tema repetitivo")
@@ -262,6 +283,95 @@ def confrontar(temas_do_catalogo, lidos: list[TemaLido]) -> list[Achado]:
     return achados
 
 
+# ------------------------------------------------------------- o radar
+
+#: Por quantos dias um tema novo fica no radar.
+DIAS_NO_RADAR = 60
+
+#: As palavras que fazem um tema "poder interessar" a quem representa
+#: servidor público. PALAVRA INTEIRA, sem acento: `conservadores` não é
+#: `servidores`. A chave é como a palavra aparece; o valor, como é mostrada.
+PALAVRAS_DO_RADAR = {
+    "servidor": "servidor", "servidores": "servidor",
+    "servidora": "servidor", "servidoras": "servidor",
+    "aposentadoria": "aposentadoria", "aposentadorias": "aposentadoria",
+    "aposentado": "aposentadoria", "aposentados": "aposentadoria",
+    "inativo": "inativos", "inativos": "inativos",
+    "pensionista": "pensionista", "pensionistas": "pensionista",
+    "gratificacao": "gratificação", "gratificacoes": "gratificação",
+    "vencimentos": "vencimentos", "proventos": "proventos",
+    "remuneracao": "remuneração", "paridade": "paridade",
+    "estatutario": "estatutário", "estatutarios": "estatutário",
+    "magisterio": "magistério", "professor": "magistério",
+    "professores": "magistério",
+    "militar": "militares", "militares": "militares",
+    "policial": "policiais", "policiais": "policiais",
+    "quinquenio": "quinquênio", "quinquenios": "quinquênio",
+    "anuenio": "anuênio", "anuenios": "anuênio",
+}
+
+
+def _palavras(texto: str) -> list[str]:
+    sem_acento = "".join(
+        c for c in unicodedata.normalize("NFD", texto.casefold())
+        if unicodedata.category(c) != "Mn")
+    return re.findall(r"[a-z]+", sem_acento)
+
+
+def radar(lidos: list[TemaLido], *, fora_do_catalogo_de: set[tuple[str, str]],
+          hoje: str, dias: int = DIAS_NO_RADAR,
+          vistos: dict | None = None) -> list[dict]:
+    """Temas que o catálogo NÃO acompanha, com fato recente, cuja questão ou
+    cujos assuntos falam de servidor público.
+
+    É SUGESTÃO PARA UMA PESSOA OLHAR, e não afirmação: casar por palavra
+    erra para os dois lados. Por isso cada achado diz QUE PALAVRAS o
+    trouxeram, e nada aqui conta gente nem diz a quem o tema serve.
+    """
+    agora = dt.date.fromisoformat(hoje[:10])
+    achados: list[dict] = []
+    for t in lidos:
+        if (t.tribunal, t.numero) in fora_do_catalogo_de:
+            continue
+        if t.situacao == "cancelado":
+            continue
+        da_leitura = False
+        visto = (vistos or {}).get((t.tribunal, t.numero))
+        if t.situacao in _DECIDIDO and t.julgado_em:
+            evento, data = "julgado", t.julgado_em
+        elif t.situacao in _DECIDIDO and visto and visto[0] == "julgado":
+            # O TRIBUNAL JULGOU E NÃO DEU A DATA. Vale o dia em que a nossa
+            # leitura viu — e o achado diz que é isso. SÓ NESTE CASO: onde o
+            # tribunal dá a data, ela manda.
+            evento, data = visto
+            da_leitura = True
+        elif not t.afetado_em and visto:
+            evento, data = "afetado", visto[1]
+            da_leitura = True
+        else:
+            evento, data = "afetado", t.afetado_em
+        try:
+            passou = agora - dt.date.fromisoformat(data)
+        except ValueError:
+            continue
+        if not dt.timedelta(0) <= passou <= dt.timedelta(days=dias):
+            continue
+        casou: list[str] = []
+        for palavra in _palavras(t.questao + " " + t.assuntos):
+            rotulo = PALAVRAS_DO_RADAR.get(palavra)
+            if rotulo and rotulo not in casou:
+                casou.append(rotulo)
+        if not casou:
+            continue
+        achados.append({
+            "tribunal": t.tribunal, "numero": t.numero, "evento": evento,
+            "data": data, "situacao": t.situacao_no_tribunal,
+            "questao": t.questao, "casou": casou,
+            **({"data_da_leitura": True} if da_leitura else {}),
+        })
+    return sorted(achados, key=lambda a: (a["data"], a["numero"]), reverse=True)
+
+
 # ------------------------------------------------------------- a fonte
 
 #: A página do conjunto de dados. É ela que lista o endereço atual do
@@ -299,8 +409,19 @@ def mais_recente(leituras: list[list[TemaLido]]) -> list[TemaLido]:
 # ------------------------------------------------------------ a guarda
 
 
+#: O TRIBUNAL DE MENTIRA DA DEMONSTRAÇÃO. É o nome que o catálogo fictício
+#: usa (`implantacao/demo/categorias/`), e ele diz o que é. A demonstração
+#: precisa mostrar "o tribunal julgou ontem", e o nome de um tribunal de
+#: verdade não pode ir em dado inventado. Um sindicato real nunca chega
+#: aqui: catálogo fictício só carrega em modo ensaio.
+DE_EXEMPLO = "Tribunal de Exemplo (FICTÍCIO)"
+
 #: Os tribunais de que há fonte que um programa possa ler.
-COM_FONTE = frozenset({"STJ"})
+COM_FONTE = frozenset({"STJ", DE_EXEMPLO})
+
+#: O nome do tribunal vira nome de arquivo, e nome por extenso não serve
+#: para isso.
+_CHAVE_DO_ARQUIVO = {DE_EXEMPLO: "EXEMPLO"}
 
 
 def tem_fonte(tribunal: str) -> bool:
@@ -308,10 +429,11 @@ def tem_fonte(tribunal: str) -> bool:
 
 
 def _arquivo(raiz: pathlib.Path, tribunal: str) -> pathlib.Path:
-    # O nome do tribunal vira nome de arquivo: só maiúsculas.
-    if not isinstance(tribunal, str) or not _TRIBUNAL.match(tribunal):
+    chave = _CHAVE_DO_ARQUIVO.get(tribunal, tribunal)
+    # Só maiúsculas: nada que venha de fora compõe caminho.
+    if not isinstance(chave, str) or not _TRIBUNAL.match(chave):
         raise ValueError("tribunal fora da forma")
-    return pathlib.Path(raiz) / PASTA / f"{tribunal}.json"
+    return pathlib.Path(raiz) / PASTA / f"{chave}.json"
 
 
 def guardar(raiz: pathlib.Path, tribunal: str, temas: list[TemaLido], *,
@@ -353,6 +475,55 @@ def precisa_ler(raiz: pathlib.Path, tribunal: str, *, agora: str) -> bool:
     return passou >= dt.timedelta(hours=HORAS_ENTRE_LEITURAS)
 
 
+def registrar_mudancas(raiz: pathlib.Path, tribunal: str,
+                       mudancas_: list[Mudanca], *, visto_em: str) -> None:
+    """Anota o dia em que cada mudança foi VISTA pela nossa leitura.
+
+    O tribunal às vezes muda a situação de um tema e só preenche a data
+    depois. Sem este registro, o julgamento desta semana pareceria um tema
+    afetado há um ano. Guarda só tribunal, número, evento e dia — fato
+    público.
+    """
+    if not mudancas_:
+        return
+    destino = _arquivo(raiz, tribunal).with_suffix(".vistos.json")
+    ja = _ler_vistos(destino)
+    for m in mudancas_:
+        if m.evento not in ("julgado", "afetado"):
+            continue
+        chave = f"{m.tribunal}|{m.numero}|{m.evento}"
+        # A PRIMEIRA data fica: ver o mesmo fato de novo não o rejuvenesce.
+        ja.setdefault(chave, visto_em[:10])
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    parcial = destino.with_suffix(".parcial")
+    parcial.write_text(json.dumps(ja, ensure_ascii=False), encoding="utf-8")
+    os.replace(parcial, destino)
+
+
+def _ler_vistos(arquivo: pathlib.Path) -> dict[str, str]:
+    try:
+        bruto = json.loads(arquivo.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return bruto if isinstance(bruto, dict) else {}
+
+
+def vistos(raiz: pathlib.Path, tribunal: str) -> dict:
+    """(tribunal, número) -> (evento, dia em que foi visto). Quando há
+    afetação e julgamento do mesmo tema, vale o julgamento."""
+    saida: dict[tuple[str, str], tuple[str, str]] = {}
+    arquivo = _arquivo(raiz, tribunal).with_suffix(".vistos.json")
+    for chave, dia in _ler_vistos(arquivo).items():
+        partes = chave.split("|")
+        if len(partes) != 3:
+            continue
+        trib, numero, evento = partes
+        atual = saida.get((trib, numero))
+        if atual is None or evento == "julgado":
+            saida[(trib, numero)] = (evento, dia)
+    return saida
+
+
 def carregar(raiz: pathlib.Path, tribunal: str) -> Leitura | None:
     origem = _arquivo(raiz, tribunal)
     if not origem.is_file():
@@ -360,4 +531,5 @@ def carregar(raiz: pathlib.Path, tribunal: str) -> Leitura | None:
     bruto = json.loads(origem.read_text(encoding="utf-8"))
     return Leitura(tribunal=bruto["tribunal"], lido_em=bruto["lido_em"],
                    fonte=bruto["fonte"],
-                   temas=[TemaLido(**t) for t in bruto["temas"]])
+                   temas=[TemaLido(**{k: v for k, v in t.items() if k in _CAMPOS})
+                          for t in bruto["temas"]])

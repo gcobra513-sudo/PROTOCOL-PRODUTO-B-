@@ -2712,6 +2712,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(
                 403, "esta sessão não é de um escritório")
         sindicatos, casos, possiveis, novas = [], [], [], []
+        radar: dict[tuple[str, str], dict] = {}
         for ent in sorted(cadastro.todas(), key=lambda e: e.apelido):
             try:
                 dele = casos_do_escritorio(ent.apelido, pedido)
@@ -2734,12 +2735,18 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # quantas pessoas de cada cliente isso alcança.
             do_sindicato = _teses_da_entidade(ent)
             sindicatos[-1]["teses"] = do_sindicato["teses"]
+            for r in do_sindicato.get("radar", []):
+                radar.setdefault((r["tribunal"], r["numero"]), r)
             novas += [{**n, "entidade": ent.apelido, "sindicato": ent.nome}
                       for n in do_sindicato["novidades"]]
         return {"sindicatos": sindicatos, "casos": casos,
                 "documentos_possiveis": possiveis,
                 "novidades": sorted(novas, key=lambda n: n["data"],
-                                    reverse=True)}
+                                    reverse=True),
+                # O RADAR é do tribunal, não de um sindicato: o mesmo tema
+                # aparece uma vez só, mesmo com vários clientes.
+                "radar": sorted(radar.values(), key=lambda r: r["data"],
+                                reverse=True)}
 
     @app.get("/api/escritorio/casos")
     def visao_unica_do_escritorio(pedido: Request) -> dict:

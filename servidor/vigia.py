@@ -87,6 +87,11 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
                 days=teses.DIAS_DE_NOVIDADE):
             continue
         t = por_id[tid]
+        # A NOTÍCIA DO TEMA PASSA A SER O JULGAMENTO. A afetação de doze dias
+        # atrás, que o catálogo ainda anunciava, sai: duas notícias do mesmo
+        # tema lado a lado, uma dizendo "vai julgar" e outra "julgou", é o
+        # tipo de tela que ninguém sabe em qual acreditar.
+        saida["novidades"] = [n for n in saida["novidades"] if n["id"] != tid]
         da_carreira = alcance[tid]["poderiam"] + alcance[tid]["dependem"]
         tema = t.rotulo.split(", ", 1)[-1]
         dia = nt["julgado_em"]
@@ -103,7 +108,29 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
                 "advogado conferir a tese."),
         })
     saida["novidades"].sort(key=lambda n: n["data"], reverse=True)
+    saida["radar"] = _radar(catalogo, raiz, hoje)
     return saida
+
+
+def _radar(catalogo, raiz: pathlib.Path, hoje: str) -> list[dict]:
+    """Temas novos, fora do catálogo deste sindicato, que podem interessar.
+
+    O STJ é olhado para todo mundo. O tribunal de mentira só para quem o
+    cita no catálogo — isto é, só para a demonstração.
+    """
+    citados = {(e.tribunal.strip(), str(e.tema).strip())
+               for e in catalogo.entendimentos}
+    onde = {"STJ"} | ({tribunais.DE_EXEMPLO}
+                      if any(t == tribunais.DE_EXEMPLO for t, _ in citados)
+                      else set())
+    achados: list[dict] = []
+    for tribunal in sorted(onde):
+        leitura = tribunais.carregar(raiz, tribunal)
+        if leitura is not None:
+            achados += tribunais.radar(
+                leitura.temas, fora_do_catalogo_de=citados, hoje=hoje,
+                vistos=tribunais.vistos(raiz, tribunal))
+    return sorted(achados, key=lambda a: a["data"], reverse=True)
 
 
 def _lido_dos_tribunais(catalogo, raiz: pathlib.Path) -> dict[str, dict]:

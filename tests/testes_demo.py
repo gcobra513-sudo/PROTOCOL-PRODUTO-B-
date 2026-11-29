@@ -194,9 +194,25 @@ def teste_a_demo_sobe_fictícia_e_desce_limpa():
         t = json.loads(corpo) if s == 200 else {}
         frases = [n["frase"] for n in t.get("novidades", [])]
         checa(len(frases) == 2 and "julgou o Tema 9.001" in frases[0]
-              and "FICTÍCIO" in frases[0] and "vai julgar" in frases[1],
-              f"a demonstração devia ter um tema julgado e um afetado, "
-              f"recentes: {s} {frases}")
+              and "FICTÍCIO" in frases[0]
+              and "julgou o Tema 9.002" in frases[1]
+              and "catálogo ainda não registra" in frases[1]
+              and "FICTÍCIO" in frases[1],
+              f"a demonstração devia ter um tema julgado no catálogo e um "
+              f"que SÓ o tribunal (de mentira) julgou: {s} {frases}")
+        # O TRIBUNAL ANDOU E O CATÁLOGO NÃO: a cena que a leitura automática
+        # existe para mostrar. E o radar, com tema fora do catálogo.
+        andou = {x["id"]: x for x in t.get("teses", [])}.get(
+            "EXEMPLO-TEMA-AFETADO", {})
+        checa(andou.get("situacao") == "afetado"
+              and (andou.get("no_tribunal") or {}).get("diverge") is True
+              and (andou.get("no_tribunal") or {}).get("situacao") == "Mérito Julgado",
+              f"o tema afetado devia aparecer como julgado no tribunal: {andou}")
+        radar = t.get("radar", [])
+        checa([r["numero"] for r in radar] == ["9003", "9004"]
+              and all("FICTÍCIO" in r["questao"] and "FICTÍCIO" in r["tribunal"]
+                      for r in radar),
+              f"o radar da demonstração: {radar}")
         julgado = {x["id"]: x for x in t.get("teses", [])}.get(
             "EXEMPLO-TEMA-JULGADO", {})
         checa(julgado.get("poderiam", 0) > 0 and julgado.get("conferida") is False,

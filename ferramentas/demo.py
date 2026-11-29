@@ -548,6 +548,45 @@ def _cpf(c: str) -> str:
     return f"{c[:3]}.{c[3:6]}.{c[6:9]}-{c[9:]}"
 
 
+def leitura_de_exemplo(raiz: pathlib.Path) -> None:
+    """A "leitura do tribunal" da demonstração — inventada, e dita assim.
+
+    No sistema de verdade ela vem do arquivo oficial do STJ, todo dia. Aqui
+    é o TRIBUNAL DE MENTIRA do catálogo fictício que "julgou ontem" o tema
+    que o catálogo ainda trata como afetado: é a cena que a demonstração
+    existe para mostrar — o tribunal andou, e a tela avisa. Os dois últimos
+    não estão no catálogo e alimentam o radar.
+    """
+    import datetime as dt
+
+    from servidor import tribunais
+
+    hoje = dt.datetime.now(dt.UTC).date()
+    dia = lambda n: (hoje - dt.timedelta(days=n)).isoformat()  # noqa: E731
+    T = tribunais.DE_EXEMPLO
+    antes = [tribunais.TemaLido(T, "9002", "afetado", "Afetado", dia(12), "",
+                                "", "Questão de exemplo (tema FICTÍCIO).", "")]
+    temas = [
+        tribunais.TemaLido(T, "9001", "julgado", "Acórdão Publicado", dia(40),
+                           dia(1), dia(1), "Questão de exemplo (tema FICTÍCIO).",
+                           "Tese de exemplo (FICTÍCIA)."),
+        tribunais.TemaLido(T, "9002", "julgado", "Mérito Julgado", dia(12),
+                           dia(1), "", "Questão de exemplo (tema FICTÍCIO).", ""),
+        tribunais.TemaLido(T, "9003", "afetado", "Afetado", dia(3), "", "",
+                           "Tema FICTÍCIO: definir se a gratificação de exemplo "
+                           "se estende aos servidores inativos.", ""),
+        tribunais.TemaLido(T, "9004", "julgado", "Mérito Julgado", dia(200),
+                           dia(6), "", "Tema FICTÍCIO: termo inicial da "
+                           "prescrição na aposentadoria de exemplo.", ""),
+    ]
+    agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    tribunais.guardar(
+        raiz, T, temas, lido_em=agora,
+        fonte="FICTÍCIA — leitura inventada para a demonstração")
+    tribunais.registrar_mudancas(raiz, T, tribunais.mudancas(antes, temas),
+                                 visto_em=agora)
+
+
 def do_cofre(amb) -> dict[str, str]:
     """As variáveis do depósito de documentos, e SÓ elas.
 
@@ -722,6 +761,7 @@ def _rodar(a: argparse.Namespace, pasta: pathlib.Path, estado: dict) -> int:
 
     print("  preenchendo o sindicato de demonstração...", flush=True)
     acessos = semear(api, url, raiz)
+    leitura_de_exemplo(raiz)
 
     print()
     print("=" * 62)
