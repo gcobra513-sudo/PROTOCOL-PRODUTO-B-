@@ -740,6 +740,44 @@ def t_as_dependencias_estao_travadas():
           f"a imagem da demonstração instala sem a trava: {instalam}")
 
 
+def t_a_producao_nao_carrega_a_demonstracao():
+    """O FLY É SÓ O PRODUTO; a demonstração mora no Render (29/11/2026).
+
+    Duas travas, e as duas conferidas aqui:
+
+    1. A entrada do contêiner de produção RECUSA subir se alguém ligar o modo
+       de demonstração nele — antes de tocar em qualquer coisa. Modo ensaio
+       mostra o código de acesso na tela: num servidor com gente de verdade,
+       isso é entregar a conta de qualquer um a quem souber o CPF.
+    2. A imagem de produção não leva os arquivos que só servem à
+       demonstração e aos testes.
+    """
+    import subprocess
+
+    entrada = RAIZ / "implantacao" / "fly" / "entrar.sh"
+    for variavel in ("PROTOCOL_MODO_ENSAIO", "PROTOCOL_CATEGORIAS_DA_DEMONSTRACAO"):
+        r = subprocess.run(
+            ["sh", str(entrada)], capture_output=True, text=True, timeout=30,
+            env={"PATH": "/usr/bin:/bin", variavel: "1"})
+        checa(r.returncode != 0 and "demonstra" in (r.stderr + r.stdout).lower(),
+              f"a entrada de produção subiu com {variavel}: {r.returncode} "
+              f"{(r.stderr + r.stdout)[:200]}")
+        checa("chown" not in r.stderr and "setpriv" not in r.stderr,
+              f"a recusa veio DEPOIS de a entrada começar a trabalhar: {r.stderr[:200]}")
+    docker = (RAIZ / "implantacao" / "fly" / "Dockerfile").read_text(encoding="utf-8")
+    for so_da_demo in ("tests", "implantacao/demo", "implantacao/ensaio",
+                       "ferramentas/demo.py", "ferramentas/ensaio_portal.py",
+                       "ferramentas/ensaio"):
+        checa(so_da_demo in docker.split("RUN rm -rf", 1)[-1].split("\n\n", 1)[0]
+              if "RUN rm -rf" in docker else False,
+              f"a imagem de produção ainda leva {so_da_demo}")
+    checa("demo.py" not in docker.split("ENTRYPOINT", 1)[-1],
+          "a imagem de produção sobe a demonstração")
+    toml = (RAIZ / "fly.toml").read_text(encoding="utf-8")
+    checa("MODO_ENSAIO" not in toml and "DEMONSTRACAO" not in toml,
+          "o fly.toml liga a demonstração")
+
+
 TESTES = [
     ("as dependências estão travadas, com impressão digital",
      t_as_dependencias_estao_travadas),
@@ -772,6 +810,7 @@ TESTES = [
      t_quem_le_cada_pasta_da_implantacao),
     ("o ensaio conhece cada comando do passo a passo",
      t_o_ensaio_conhece_cada_comando_do_passo_a_passo),
+    ("a produção não carrega a demonstração", t_a_producao_nao_carrega_a_demonstracao),
 ]
 
 
