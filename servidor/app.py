@@ -1270,6 +1270,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         esperando = contas.identidades_esperando(ent.apelido)
         if not esperando:
             return {"esperando": []}
+        _auditar(ent, "ver_fila_de_identidades",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
         nomes = _nomes_da_base(ent)
         por_marcador = {portao.marcar_cpf(c): n for c, n in nomes.items()}
         return {"esperando": [
