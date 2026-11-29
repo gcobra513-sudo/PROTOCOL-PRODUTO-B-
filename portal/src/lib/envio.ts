@@ -667,9 +667,26 @@ export interface SindicatoDoEscritorio {
   teses?: Tese[];
 }
 
+/** Um tema novo, FORA do catálogo, que pode interessar. É sugestão para
+ *  uma pessoa olhar: `casou` diz que palavras o trouxeram. */
+export interface TemaNoRadar {
+  tribunal: string;
+  numero: string;
+  /** "julgado" | "afetado" */
+  evento: string;
+  data: string;
+  /** A palavra do tribunal. */
+  situacao: string;
+  questao: string;
+  casou: string[];
+  /** O tribunal não deu a data: vale o dia em que a leitura viu. */
+  data_da_leitura?: boolean;
+}
+
 export interface VisaoUnicaDoEscritorio {
   sindicatos: SindicatoDoEscritorio[];
   novidades?: NovidadeNosTribunais[];
+  radar?: TemaNoRadar[];
   casos: CasoDoEscritorio[];
   documentos_possiveis: { tipo: string; rotulo: string }[];
 }

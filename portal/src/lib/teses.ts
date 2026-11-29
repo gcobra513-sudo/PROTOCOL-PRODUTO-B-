@@ -115,12 +115,14 @@ export function emQuePeEsta(
   agora: Date,
 ): { texto: string; aAtualizar: boolean } {
   const nt = t.no_tribunal;
+  // Sigla cabe no selo ("no STJ"); nome por extenso não, e já está no título.
+  const onde = t.tribunal.length <= 6 ? t.tribunal : "tribunal";
   if (nt?.diverge && nt.decidido) {
     const quando = haQuanto(nt.julgado_em, agora);
-    return { texto: `Julgado ${quando} no ${t.tribunal}`.replace("  ", " "), aAtualizar: true };
+    return { texto: `Julgado ${quando} no ${onde}`.replace("  ", " "), aAtualizar: true };
   }
   if (nt?.diverge && nt.situacao) {
-    return { texto: `No ${t.tribunal}: ${nt.situacao}`, aAtualizar: true };
+    return { texto: `No ${onde}: ${nt.situacao}`, aAtualizar: true };
   }
   const rotulo = rotuloDaSituacaoDaTese(t);
   const quando = t.situacao === "afetado" ? "" : haQuanto(t.data, agora);

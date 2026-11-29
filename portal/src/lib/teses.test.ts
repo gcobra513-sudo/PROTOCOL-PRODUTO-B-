@@ -115,6 +115,13 @@ describe("em que pé está, contando o que o tribunal publicou", () => {
       .toEqual({ texto: "Julgado ontem no STJ", aAtualizar: true });
   });
 
+  it("tribunal de nome comprido vira 'no tribunal': o nome já está no título da linha", () => {
+    const longo = { ...base, tribunal: "Tribunal de Exemplo (FICTÍCIO)", no_tribunal: { ...lido, diverge: true } };
+    expect(emQuePeEsta(longo, hoje).texto).toBe("Julgado ontem no tribunal");
+    const nt = { ...lido, situacao: "Em Julgamento", decidido: false, julgado_em: "", diverge: true };
+    expect(emQuePeEsta({ ...longo, no_tribunal: nt }, hoje).texto).toBe("No tribunal: Em Julgamento");
+  });
+
   it("divergência que não é julgamento mostra a palavra do tribunal", () => {
     const nt = { ...lido, situacao: "Em Julgamento", decidido: false, julgado_em: "", diverge: true };
     expect(emQuePeEsta({ ...base, no_tribunal: nt }, hoje))

@@ -125,6 +125,9 @@ def main() -> int:
 
     mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
     tribunais.guardar(raiz, "STJ", temas, lido_em=agora, fonte=fonte)
+    # O DIA EM QUE VIMOS cada mudança: o STJ às vezes julga e só preenche a
+    # data depois, e o radar precisa saber que foi nesta semana.
+    tribunais.registrar_mudancas(raiz, "STJ", mudou, visto_em=agora)
 
     print(f"STJ: {len(temas)} temas repetitivos lidos de {fonte}")
     if anterior is None:

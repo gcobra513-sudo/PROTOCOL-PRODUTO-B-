@@ -19,6 +19,7 @@ import {
   Building2,
   CheckCheck,
   Landmark,
+  Radar,
   Megaphone,
   Scale,
   ChevronDown,
@@ -36,7 +37,7 @@ import { Historico } from "../componentes/Historico";
 import { ProtoNoTopo } from "../componentes/ProtoNoTopo";
 import { Aviso, Botao, Campo, Cartao, Destaque, Mini } from "../componentes/ui";
 import * as api from "../lib/envio";
-import { emQuePeEsta, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
+import { emQuePeEsta, haQuanto, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
 import {
   csvDosCasos,
   diasNaFila,
@@ -549,6 +550,7 @@ export function Escritorio({
   const quantos = (s: string) => dados.casos.filter((c) => c.situacao === s).length;
   const filtrados = filtrarCasos(todos, { texto, situacao });
   const teses = tesesJuntas(dados.sindicatos);
+  const radar = dados.radar ?? [];
   // UMA NOVIDADE POR TEMA, e não uma por sindicato: o julgamento é um só.
   const recentes = teses.filter((t) =>
     (dados.novidades ?? []).some((n) => n.id === t.id),
@@ -607,6 +609,43 @@ export function Escritorio({
             ))}
           </div>
         )}
+
+        {/* O RADAR: temas novos que NÃO estão no catálogo. A máquina sabe
+            que o tribunal mexeu neles e que falam de servidor; não sabe a
+            quem servem. Por isso aqui não há número de pessoas — há a
+            questão, para um advogado dizer se interessa. */}
+        {radar.length ? (
+          <section id="radar" aria-label="Radar de temas novos" className="scroll-mt-4 space-y-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-lg font-semibold text-tinta">
+                <Radar className="h-5 w-5 text-acento" aria-hidden="true" />
+                Radar: {radar.length === 1 ? "1 tema novo" : `${radar.length} temas novos`}
+              </h2>
+              <p className="text-[15px] text-tinta/65">
+                Fora do que você acompanha. Veja se interessa.
+              </p>
+            </div>
+            {radar.map((r) => (
+              <div key={`${r.tribunal}-${r.numero}`} className="rounded-xl border border-dashed border-borda bg-carta p-4">
+                <p className="text-[16px] font-semibold text-tinta">
+                  {r.tribunal}, Tema {Number(r.numero).toLocaleString("pt-BR")}
+                </p>
+                <p className="mt-1 flex flex-wrap gap-2">
+                  <span className="rounded-full bg-papel px-2.5 py-0.5 text-[13px] font-medium text-tinta/80">
+                    {r.evento === "julgado" ? "Julgado" : "Afetado"} {haQuanto(r.data, new Date())}
+                    {r.data_da_leitura ? " (visto na leitura)" : ""}
+                  </span>
+                  {r.casou.map((palavra) => (
+                    <span key={palavra} className="rounded-full bg-lilas px-2.5 py-0.5 text-[13px] font-medium text-acento">
+                      {palavra}
+                    </span>
+                  ))}
+                </p>
+                <p className="mt-2 text-[15px] leading-relaxed text-tinta/80">{r.questao}</p>
+              </div>
+            ))}
+          </section>
+        ) : null}
       </div>
     );
   }
@@ -852,6 +891,21 @@ export function Escritorio({
           />
         </div>
       </div>
+
+      {radar.length ? (
+        <button
+          type="button"
+          onClick={() => onIr("tribunais")}
+          className="flex w-full items-center gap-3 rounded-xl border border-dashed border-borda bg-carta px-4 py-3 text-left text-[16px] text-tinta hover:bg-lilas/40"
+        >
+          <Radar className="h-5 w-5 shrink-0 text-acento" aria-hidden="true" />
+          <span className="flex-1">
+            <strong>{radar.length}</strong>{" "}
+            {radar.length === 1 ? "tema novo no radar" : "temas novos no radar"}
+          </span>
+          <span className="text-sm font-semibold text-acento underline">Ver</span>
+        </button>
+      ) : null}
 
       {parados > 0 ? (
         <button
