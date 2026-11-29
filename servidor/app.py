@@ -2377,7 +2377,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if not arquivos:
             raise _problema(422, "envie os documentos, ou um .zip com eles")
 
-        recebidos: list[tuple[str, bytes]] = []
+        brutos: list[tuple[str, bytes]] = []
         total = 0
         for arquivo in arquivos:
             nome = _nome_de_envio(arquivo)
@@ -2389,6 +2389,17 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     "o envio passa do limite. Mande os documentos em "
                     "partes menores.",
                 )
+            brutos.append((nome, corpo))
+        # Abrir o .zip descomprime até centenas de MB: fora da linha que
+        # atende todo mundo, junto com o resto do trabalho pesado.
+        return await run_in_threadpool(
+            _abrir_e_processar, ent, sessao.cpf_hash, brutos, confirmar)
+
+    def _abrir_e_processar(ent, quem_hash: str,
+                           brutos: list[tuple[str, bytes]],
+                           confirmar: str) -> dict:
+        recebidos: list[tuple[str, bytes]] = []
+        for nome, corpo in brutos:
             if nome.lower().endswith(".zip"):
                 try:
                     recebidos += lote.abrir_zip(corpo)
@@ -2400,9 +2411,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 recebidos.append((nome, corpo))
         if not recebidos:
             raise _problema(422, "não havia nenhum PDF no envio")
-        _auditar(ent, "enviar_documentos", quem_hash=sessao.cpf_hash)
-        return await run_in_threadpool(
-            _processar_documentos, ent, recebidos, confirmar)
+        _auditar(ent, "enviar_documentos", quem_hash=quem_hash)
+        return _processar_documentos(ent, recebidos, confirmar)
 
     # --------------------------------------------- o rol de substituídos
 
@@ -3645,6 +3655,33 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         linha: Annotated[str, Form()],
         arquivos: Annotated[list[UploadFile], Form()],
     ) -> dict:
+        """Recebe o cadastro — e ENTREGA O TRABALHO A OUTRA LINHA.
+
+        Tudo o que demora (abrir PDF, esperar a tranca do sindicato, gravar
+        no depósito, falar com o banco) rodava AQUI, na linha que atende
+        todos os pedidos. Um lote grande do sindicato segurando a tranca, ou
+        um PDF lento, e o servidor inteiro parava — a conferência de saúde
+        inclusive (auditoria de 29/11/2026). Esta função só confere a sessão
+        e lê os bytes, com teto; o resto vai para a fila de trabalho.
+        """
+        # A SESSÃO ANTES DE LER: quem não entrou não ocupa memória com
+        # arquivo. (É conferida de novo lá dentro, com a tranca tomada.)
+        try:
+            _abrir_sessao(token, para_enviar=True)
+        except acesso.SessaoInvalida as e:
+            raise _problema(401, str(e)) from None
+        lidos: list[tuple[str, bytes]] = []
+        total = 0
+        for arquivo in arquivos:
+            corpo = await _ler_limitado(arquivo, LIMITE_ARQUIVO_BYTES)
+            total += len(corpo)
+            if total > cfg.teto_do_pacote:
+                raise _problema(413, "o pacote de arquivos passa do limite")
+            lidos.append((arquivo.filename or "", corpo))
+        return await run_in_threadpool(_receber_cadastro, token, linha, lidos)
+
+    def _receber_cadastro(token: str, linha: str,
+                          lidos: list[tuple[str, bytes]]) -> dict:
         try:
             sessao = _abrir_sessao(token, para_enviar=True)
         except acesso.SessaoInvalida as e:
@@ -3682,15 +3719,14 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         #: Os arquivos que ABREM mas não têm texto que a máquina leia.
         aguardando: list[str] = []
         total = 0
-        for arquivo in arquivos:
-            nome = (arquivo.filename or "").strip()
+        for nome_bruto, corpo in lidos:
+            nome = nome_bruto.strip()
             if not _nome_de_documento_valido(nome):
                 # O nome vindo do cliente NUNCA vira caminho: ou é um dos
                 # nomes do contrato, ou o pedido morre aqui.
                 raise _problema(422, f"arquivo fora do contrato: {nome!r}")
             if nome in recebidos:
                 raise _problema(422, f"arquivo {nome} veio duas vezes")
-            corpo = await _ler_limitado(arquivo, LIMITE_ARQUIVO_BYTES)
             total += len(corpo)
             if total > cfg.teto_do_pacote:
                 raise _problema(413, "o pacote de arquivos passa do limite")

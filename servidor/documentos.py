@@ -52,26 +52,13 @@ def extrair_texto(corpo: bytes) -> tuple[str, int]:
     documentos não pode derrubar a ingestão — ele tem de virar um documento
     sem texto, visível no relatório, e os outros seguem.
     """
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        return "", 0
-    # O pypdf imprime "EOF marker not found" no log ao receber lixo. A
-    # saída da suíte tem de ser limpa: aviso que aparece sempre vira ruído
-    # que ninguém lê, e aí o aviso que importa passa despercebido.
-    import logging
+    # Num processo à parte, com prazo e teto de memória: `pdf_isolado.py`.
+    from . import pdf_isolado
 
-    _antes = logging.getLogger("pypdf").level
-    logging.getLogger("pypdf").setLevel(logging.ERROR)
-    try:
-        leitor = PdfReader(io.BytesIO(corpo))
-        paginas = len(leitor.pages)
-        texto = "\n".join(p.extract_text() or "" for p in leitor.pages)
-    except Exception:  # noqa: BLE001
+    aberto = pdf_isolado.abrir(corpo)
+    if not aberto.abre or aberto.sem_pypdf or aberto.texto is None:
         return "", 0
-    finally:
-        logging.getLogger("pypdf").setLevel(_antes)
-    return texto, paginas
+    return aberto.texto, aberto.paginas
 
 
 def tem_texto(corpo: bytes) -> bool:

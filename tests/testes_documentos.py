@@ -266,6 +266,75 @@ def teste_o_nome_do_cadastro_chega_ao_motor():
     print("  ok     nome_completo chega ao motor")
 
 
+def _pdf_bomba(paginas: int = 40, megas: int = 8) -> bytes:
+    """Um PDF de poucos KB que dá MUITO trabalho a quem o lê: um fluxo de
+    conteúdo de `megas` MB (comprimido, quase nada) compartilhado por
+    `paginas` páginas. Medido pelo revisor em 29/11/2026: cerca de 1 s e
+    50 MB por MB de fluxo, por página."""
+    import zlib
+
+    fluxo = zlib.compress(b"BT /F1 1 Tf (a) Tj ET\n" * (megas * 1024 * 1024 // 22), 9)
+    filhos = b" ".join(b"%d 0 R" % (5 + i) for i in range(paginas))
+    objetos = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[" + filhos + b"]/Count %d>>" % paginas,
+        b"<</Length %d/Filter/FlateDecode>>stream\n" % len(fluxo) + fluxo + b"\nendstream",
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ] + [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]"
+         b"/Resources<</Font<</F1 4 0 R>>>>/Contents 3 0 R>>"] * paginas
+    saida = bytearray(b"%PDF-1.4\n")
+    desloc = []
+    for i, o in enumerate(objetos, 1):
+        desloc.append(len(saida))
+        saida += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    inicio = len(saida)
+    saida += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objetos) + 1)
+    for d in desloc:
+        saida += b"%010d 00000 n \n" % d
+    saida += (b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n"
+              % (len(objetos) + 1, inicio))
+    return bytes(saida)
+
+
+def teste_pdf_feito_para_travar_nao_trava_o_servidor():
+    """AUDITORIA DE 29/11/2026. O PDF era lido DENTRO do servidor, sem
+    limite de tempo nem de memória. Um arquivo de poucos KB, montado de
+    propósito, ocupava o processo por minutos ou estourava a memória — e
+    qualquer conta, mesmo não verificada, conseguia enviá-lo.
+
+    A leitura agora acontece num processo à parte, com prazo e teto de
+    memória. O que estoura qualquer dos dois é tratado como PDF que não
+    abre: recusado, e o servidor nem sente."""
+    import time
+
+    from servidor import documentos, pdf_isolado, validacao
+
+    checa(pdf_isolado.AO_MESMO_TEMPO * pdf_isolado.TETO_DE_MEMORIA <= 700 * 1024 * 1024,
+          "os leitores de PDF, juntos, não cabem numa máquina de 1 GB")
+    bomba = _pdf_bomba()
+    checa(len(bomba) < 200 * 1024, f"a bomba tem {len(bomba)} bytes — devia ser pequena")
+    t0 = time.monotonic()
+    abre, tem_texto, _n = validacao.examinar_pdf(bomba)
+    passou = time.monotonic() - t0
+    checa(passou < pdf_isolado.PRAZO_EM_SEGUNDOS + 10,
+          f"o exame da bomba levou {passou:.0f} s")
+    checa(abre is False, "PDF que estoura o prazo/memória tem de ser tratado como o que não abre")
+    t0 = time.monotonic()
+    checa(documentos.ler_pdf(bomba) == [], "a bomba rendeu achados")
+    checa(time.monotonic() - t0 < 5, "o segundo pedido pelo MESMO arquivo releu tudo")
+    # E O NORMAL CONTINUA NORMAL — o mesmo resultado de sempre.
+    bom = _pdf(SENTENCA) if "_pdf" in globals() else None
+    if bom:
+        checa(validacao.examinar_pdf(bom)[:2] == (True, True), "PDF com texto: abre e tem texto")
+        checa(len(documentos.ler_pdf(bom)) > 0, "a sentença de exemplo rende achados")
+    checa(validacao.examinar_pdf(b"isto nao e um pdf") == (False, False, 0), "lixo não abre")
+    checa(validacao.examinar_pdf(pdf_so_imagem())[:2] == (True, False), "só imagem: abre, sem texto")
+    print("  ok     PDF lido num processo à parte, com prazo e teto de memória")
+
+
+TESTES.append(teste_pdf_feito_para_travar_nao_trava_o_servidor)
+
+
 TESTES.extend([
     teste_extrai_texto_de_pdf_com_camada_de_texto,
     teste_pdf_so_imagem_nao_vira_texto_inventado,

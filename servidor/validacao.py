@@ -219,29 +219,22 @@ def examinar_pdf(corpo: bytes) -> tuple[bool, bool, int]:
     Aqui se confere porque o navegador não é fonte de verdade: um POST
     montado à mão não passa pelo portal nenhum.
     """
-    try:
-        from pypdf import PdfReader
-    except ImportError:
+    # QUEM ABRE É OUTRO PROCESSO, com prazo e teto de memória: ver
+    # `pdf_isolado.py`. O que estoura o limite volta como "não abre".
+    from . import pdf_isolado
+
+    aberto = pdf_isolado.abrir(corpo)
+    if aberto.sem_pypdf:
         # Sem pypdf não inventamos resposta: "abre, e tem texto" com 0
         # caracteres, e quem chama decide. Recusar todo mundo — ou marcar
         # tudo como ilegível — por falta de biblioteca no servidor seria pior.
         return True, True, 0
-    import io as _io
-
-    try:
-        leitor = PdfReader(_io.BytesIO(corpo))
-        if leitor.is_encrypted:
-            return False, False, 0
-        paginas = list(leitor.pages)
-    except Exception:
+    if not aberto.abre:
         return False, False, 0
-    if not paginas:
-        return False, False, 0
-    try:
-        texto = "".join(pagina.extract_text() or "" for pagina in paginas)
-    except Exception:
+    if aberto.texto is None:
         # Abre, tem página, e o texto não sai: é o caso de uma pessoa ler.
         return True, False, 0
+    texto = aberto.texto
     caracteres = len(texto.strip())
     return True, caracteres >= MINIMO_DE_CARACTERES, caracteres
 
