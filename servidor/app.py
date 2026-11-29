@@ -1245,7 +1245,35 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 raise _problema(409, "esta conta já está verificada") from None
             cofres.padrao(cfg.raiz).guardar_identidade(ent, dele, corpo)
         _auditar(ent, "pedir_verificacao", quem_hash=sessao.cpf_hash)
+        _avisar_os_gestores_da_fila(ent)
         return {"situacao": "esperando"}
+
+    def _avisar_os_gestores_da_fila(ent: entidades.Entidade) -> None:
+        """A fila só anda se o gestor souber dela. SEM NOME E SEM CPF: diz
+        quantos esperam e onde conferir. Um aviso por dia
+        (`contas.e_hora_de_avisar_o_gestor`); falha de envio vai para o log."""
+        try:
+            if not contas.e_hora_de_avisar_o_gestor(ent.apelido):
+                return
+            quantos = len(contas.identidades_esperando(ent.apelido))
+            dito = ("1 pessoa espera" if quantos == 1
+                    else f"{quantos} pessoas esperam")
+            onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=painel"
+                    if cfg.portal else "o painel do sindicato")
+            destinos = sorted(set(
+                rol.carregar_gestores(ent.pasta(cfg.raiz)).por_cpf.values()))
+            for destino in destinos:
+                _despachar(lambda d=destino: correio.enviar_mensagem(
+                    d, f"{ent.nome}: identidade a conferir",
+                    f"{dito} a conferência do documento de identidade no "
+                    f"portal do {ent.nome}.\n\nEnquanto ninguém confere, "
+                    f"essa pessoa não vê as ações dela e os documentos que "
+                    f"enviou não entram no cadastro.\n\nAbra {onde}: a fila "
+                    f"aparece no topo.\n\n(Você recebe no máximo um aviso "
+                    f"destes por dia.)"))
+        except Exception as falha:  # noqa: BLE001
+            log.error("aviso da fila de identidades não saiu ent=%s: %s",
+                      ent.apelido, type(falha).__name__)
 
     def _pedido_de_identidade(ent: entidades.Entidade, marcador: str):
         """(CPF, pedido) do marcador — ou 404, igual para "não existe" e

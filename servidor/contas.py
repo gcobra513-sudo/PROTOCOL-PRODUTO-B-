@@ -595,6 +595,20 @@ class Contas:
                 (entidade, chave, conta[0], json.dumps(leitura), self._iso()))
             cx.execute("COMMIT")
 
+    def e_hora_de_avisar_o_gestor(self, entidade: str) -> bool:
+        """`True` UMA vez por dia por sindicato — e já anota que avisou.
+
+        O aviso ao gestor é disparado por quem manda documento, que é
+        qualquer pessoa com uma conta. Sem este teto, criar contas em série
+        seria um jeito de encher a caixa do gestor em nome do sindicato."""
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            ja = self._quantos(cx, "aviso_identidade", entidade, 24 * 60)
+            if not ja:
+                self._contar(cx, "aviso_identidade", entidade)
+            cx.execute("COMMIT")
+        return not ja
+
     @staticmethod
     def _identidade(linha) -> Identidade:
         return Identidade(linha[0], linha[1], linha[2], linha[3],
