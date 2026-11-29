@@ -524,6 +524,47 @@ TESTES.extend([
 ])
 
 
+
+def teste_planilha_com_coluna_ou_linha_demais_e_recusada():
+    """AUDITORIA DE 29/11/2026, item 8. O .xlsx tinha teto de linhas e nenhum
+    de colunas; o CSV, nenhum dos dois. Uma folha de 16 mil colunas, ou um
+    CSV de um milhão de linhas, ocupava a memória do servidor inteiro."""
+    from servidor import acervo
+
+    largo = ";".join(["cpf"] + [f"c{i}" for i in range(acervo.TETO_DE_COLUNAS + 5)])
+    pessoas, problemas = acervo.ler_bytes((largo + "\n111.444.777-35\n").encode(), "largo.csv")
+    checa(pessoas == [] and any("colunas" in p for p in problemas),
+          f"CSV com colunas demais passou: {problemas}")
+
+    antigo = acervo.TETO_DE_LINHAS
+    acervo.TETO_DE_LINHAS = 50
+    try:
+        comprido = "cpf;nome\n" + "111.444.777-35;X\n" * 60
+        pessoas, problemas = acervo.ler_bytes(comprido.encode(), "comprido.csv")
+        checa(pessoas == [] and any("linhas" in p for p in problemas),
+              f"CSV com linhas demais passou: {len(pessoas)} {problemas}")
+        ok, problemas = acervo.ler_bytes(("cpf;nome\n" + "111.444.777-35;X\n" * 50).encode(), "no_teto.csv")
+        checa(len(ok) == 50 and not any("linhas" in p for p in problemas),
+              "o teto recusou a planilha que cabe nele")
+    finally:
+        acervo.TETO_DE_LINHAS = antigo
+
+    import io
+    import openpyxl
+    livro = openpyxl.Workbook()
+    folha = livro.active
+    folha.append(["cpf"] + [f"c{i}" for i in range(acervo.TETO_DE_COLUNAS + 5)])
+    folha.append(["111.444.777-35"])
+    saida = io.BytesIO(); livro.save(saida)
+    pessoas, problemas = acervo.ler_bytes(saida.getvalue(), "largo.xlsx")
+    checa(pessoas == [] and any("colunas" in p for p in problemas),
+          f".xlsx com colunas demais passou: {problemas}")
+    print("  ok     colunas e linhas demais: recusadas, com o motivo")
+
+
+TESTES.append(teste_planilha_com_coluna_ou_linha_demais_e_recusada)
+
+
 def main() -> int:
     print("=" * 70)
     print("ACERVO DO SINDICATO — a planilha como ela vem")

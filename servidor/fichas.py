@@ -138,7 +138,12 @@ def _linhas(corpo: bytes, nome: str) -> tuple[list[str], list[dict]]:
         raise FichaIlegivel(f"{nome} está vazio")
     leitor = csv.DictReader(io.StringIO(texto),
                             delimiter=acervo._separador(primeira))
-    return list(leitor.fieldnames or []), list(leitor)
+    cabecalho = list(leitor.fieldnames or [])
+    if len(cabecalho) > acervo.TETO_DE_COLUNAS:
+        raise FichaIlegivel(
+            f"{nome} tem {len(cabecalho)} colunas, e o limite é "
+            f"{acervo.TETO_DE_COLUNAS} — confira o separador")
+    return cabecalho, list(leitor)
 
 
 def ler_arquivo(corpo: bytes, nome: str) -> Lido:

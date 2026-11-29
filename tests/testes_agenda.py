@@ -426,8 +426,10 @@ def teste_o_laco_recusa_a_entidade_que_o_http_recusa():
             checa("sindicato-ficticio" not in rodou,
                   f"[{rotulo}] o laço processou entidade que o HTTP recusa: "
                   f"{rodou}")
-            checa("demo-a" in rodou,
-                  f"[{rotulo}] a correção derrubou a demonstração junto: "
+            # A demonstração roda EM ENSAIO, e só nele (29/11/2026): fora
+            # dele o servidor é de produção, e lá `demo-` não escapa de nada.
+            checa(("demo-a" in rodou) == cfg.modo_ensaio,
+                  f"[{rotulo}] a demonstração devia rodar só em ensaio: "
                   f"{rodou}")
 
         # E A RECUSA APARECE. Pular calado faria a entidade desaparecer do
@@ -481,6 +483,12 @@ def teste_a_trava_e_uma_so_decisao_para_os_dois_caminhos():
         bom = _cfg(raiz, modo_ensaio=False, regiao="sa-east-1")
         checa(entidades.atendivel(real, bom) is None,
               "recusou entidade real num servidor que cumpre as três travas")
+        # AUDITORIA DE 29/11/2026: fora do ensaio não há demonstração — um
+        # sindicato de verdade com apelido `demo-` não escapa das travas.
+        for producao in (bom, fora, sem_banco):
+            recusa = entidades.atendivel(demo, producao)
+            checa(recusa is not None and recusa.estado == 403,
+                  f"entidade `demo-` atendida fora do ensaio: {recusa}")
     print("  ok     uma decisão, dois caminhos")
 
 

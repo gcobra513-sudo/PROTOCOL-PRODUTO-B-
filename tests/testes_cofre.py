@@ -301,6 +301,62 @@ def esvaziar_um_sindicato_nao_toca_o_vizinho(c, onde):
     checa(c.esvaziar(ent("sind")) == 0, f"[{onde}] esvaziar de novo é zero")
 
 
+def t_a_gravacao_que_cai_no_meio_nao_deixa_envio_pela_metade():
+    """AUDITORIA DE 29/11/2026, item 10. Três arquivos, e a nuvem falha no
+    segundo: ficava UM arquivo na pasta, com a linha do diário dizendo três
+    — metade de um envio, com cara de inteiro. Agora tenta de novo, e se
+    não der, tira o que gravou: pasta vazia, que o verificador reprova."""
+    import boto3
+    from moto import mock_aws
+
+    with mock_aws():
+        cliente = boto3.client("s3", region_name="sa-east-1")
+        cliente.create_bucket(Bucket=BALDE, CreateBucketConfiguration={
+            "LocationConstraint": "sa-east-1"})
+        c = cofre.NoS3(cliente, BALDE)
+        de_verdade = cliente.put_object
+        falhas = {"restam": 0, "chamadas": 0}
+
+        def falhando(**k):
+            falhas["chamadas"] += 1
+            if falhas["chamadas"] >= 2 and falhas["restam"] > 0:
+                falhas["restam"] -= 1
+                raise ConnectionError("a nuvem caiu")
+            return de_verdade(**k)
+
+        cliente.put_object = falhando
+        tres = {"a.pdf": b"1", "b.pdf": b"2", "c.pdf": b"3"}
+
+        # Uma falha passageira: tenta de novo e o envio entra INTEIRO.
+        falhas.update(restam=1, chamadas=0)
+        c.trocar(SIND, A, "p1", tres)
+        checa(c.nomes(SIND, A) == ["a.pdf", "b.pdf", "c.pdf"],
+              f"a falha passageira derrubou o envio: {c.nomes(SIND, A)}")
+
+        # A nuvem fora de vez: levanta, e NÃO sobra envio pela metade.
+        falhas.update(restam=99, chamadas=0)
+        try:
+            c.trocar(SIND, B, "p2", tres)
+            checa(False, "a gravação falhou e ninguém ficou sabendo")
+        except cofre.Recusado:
+            checa(False, "falha da nuvem saiu como recusa de nome")
+        except Exception:  # noqa: BLE001
+            pass
+        falhas["restam"] = 0
+        checa(c.nomes(SIND, B) == [],
+              f"sobrou envio pela metade: {c.nomes(SIND, B)}")
+        falhas.update(restam=99, chamadas=0)
+        try:
+            c.guardar_a_espera(SIND, B, tres)
+        except Exception:  # noqa: BLE001
+            pass
+        falhas["restam"] = 0
+        checa(c.a_espera(SIND, B) == {}, "sobrou espera pela metade")
+
+
+TESTES.append(t_a_gravacao_que_cai_no_meio_nao_deixa_envio_pela_metade)
+
+
 def t_prefixo_de_cpf_nao_alcanca_o_vizinho():
     """No S3 o "diretório" é só um prefixo de texto. Sem a barra no fim,
     apagar `sind-a/0000091006` levaria junto `sind-a/00000910066`…"""

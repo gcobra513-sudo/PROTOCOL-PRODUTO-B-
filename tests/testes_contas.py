@@ -407,6 +407,25 @@ def a_maquina_le_o_documento_mas_nao_decide(c, raiz):
           "pedaço de palavra não é a palavra")
 
 
+@teste
+def trocar_o_segredo_nao_passa_calado(c, raiz):
+    """AUDITORIA DE 29/11/2026, item 14. Todo marcador de CPF sai do
+    segredo: o de quem pediu para ser apagado, o da conta, o da sessão. Com
+    outro segredo nenhum deles casa mais — quem foi apagado volta na próxima
+    planilha, e ninguém entra na própria conta. O servidor não sobe assim."""
+    from servidor import acesso
+
+    pasta = raiz / "outra"
+    pasta.mkdir()
+    acesso.fixar_segredo(pasta, "segredo-numero-um-bem-comprido")
+    acesso.fixar_segredo(pasta, "segredo-numero-um-bem-comprido")   # o mesmo: passa
+    recusa(acesso.SegredoTrocado,
+           lambda: acesso.fixar_segredo(pasta, "segredo-numero-dois-bem-comprido"),
+           "subiu com o segredo trocado")
+    bruto = b"".join(p.read_bytes() for p in pasta.iterdir() if p.is_file())
+    checa(b"segredo-numero-um" not in bruto, "o segredo foi gravado em claro")
+
+
 # ---------------------------------------------------------------------
 # AUDITORIA DE 29/11/2026. Um revisor independente leu este módulo no dia em
 # que ele nasceu e achou dois jeitos de quem só sabe o CPF acabar dentro da

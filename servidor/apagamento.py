@@ -43,16 +43,6 @@ from . import (acervo, banco, conferencia, contas, deposito, escritorios, fichas
 from . import cofre as cofres
 from .entidades import Entidade
 
-#: Extensões que a varredura de bytes abre. PDF fica de fora de propósito: o
-#: conteúdo pode estar comprimido, um `grep` não o acha, e varrer megabytes
-#: de binário por nada custaria a cada conferência. Os PDFs são cobertos por
-#: CAMINHO, que é o que o produto controla.
-_TEXTO = {".csv", ".json", ".jsonl", ".log", ".txt", ".md", ""}
-
-#: Teto por arquivo na varredura. Um diário de sindicato grande passa de
-#: centenas de MB, e abrir tudo a cada conferência não se paga.
-_TETO_VARREDURA = 64 * 1024 * 1024
-
 #: Teto de `motivo` e `pedido_por`. As colunas são `text` sem limite e o teto
 #: de corpo HTTP é dimensionado para PDF, então sem isto o registro de um
 #: apagamento aceita megabytes de texto. 500 cabe num motivo de verdade
@@ -116,6 +106,20 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
                 achados.append(
                     f"banco: {quantas} linha(s) em {tabela} ({marca})"
                 )
+
+        # O RECEBIMENTO guarda em `payload` o envio INTEIRO da pessoa, e só
+        # sai com ela se alguma afirmação dela apontar para ele. O que
+        # ficou sem ninguém apontando é procurado pelo conteúdo.
+        cur.execute(
+            "SELECT count(*) FROM recebimento WHERE entidade = %s AND "
+            "tipo = 'cadastro' AND regexp_replace("
+            "coalesce(payload->'linha'->>'cpf', ''), '\\D', '', 'g') = %s",
+            (ent.apelido, digitos),
+        )
+        quantas = cur.fetchone()[0]
+        if quantas:
+            achados.append(
+                f"banco: {quantas} linha(s) em recebimento ({marca})")
 
     # O PORTÃO. Não é só dado parado: a linha de `sessoes` é um token de
     # portador vivo, e com ele a pessoa volta inteira num só pedido.
@@ -203,7 +207,7 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
         redigidos = {r.get("protocolo") for r in deposito.ler_diario(pasta)
                      if r.get("apagado_em")}
         for sub in sorted(montagem.iterdir()):
-            if sub.is_dir() and sub.name in redigidos:
+            if sub.is_dir() and sub.name.removesuffix("-sai") in redigidos:
                 quantos = sum(1 for f in sub.rglob("*") if f.is_file())
                 achados.append(
                     f"montagem: {quantos} arquivo(s) em "
@@ -227,21 +231,37 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
     return achados
 
 
-def _arquivos_de_texto(pasta: pathlib.Path, raiz: pathlib.Path):
-    """Os arquivos de texto da entidade, MAIS os logs da raiz.
+#: As pastas em que o COFRE guarda PDF. O que há nelas é contado pelo cofre,
+#: por pessoa; varrer byte de PDF atrás de CPF não acha nada e custa caro.
+_DO_COFRE = (cofres.ENTREGA, cofres.HISTORICO, cofres.ESPERA,
+             cofres.IDENTIDADE, cofres.PARCIAL)
+#: Quanto se lê por vez. O arquivo é lido AOS PEDAÇOS, de qualquer tamanho.
+_PEDACO = 1024 * 1024
 
-    Os logs ficam na raiz e não na pasta da entidade (`remetente.py`), e foi
-    por isso que a primeira varredura não os viu: ela só olhava a entidade.
+
+def _arquivos_de_texto(pasta: pathlib.Path, raiz: pathlib.Path):
+    """TODO arquivo da entidade que não é PDF do cofre, MAIS os logs da raiz.
+
+    SEM LISTA DE EXTENSÕES E SEM TETO DE TAMANHO (auditoria de 29/11/2026).
+    As duas coisas eram pontos cegos calados: uma cópia `filiados.csv.bak`
+    não tinha extensão conhecida, um diário de 70 MB passava do teto, e nos
+    dois casos a medição devolvia "não sobrou nada" sem ter olhado. Lista
+    vazia é o que o sindicato responde ao titular.
+
+    Os logs ficam na raiz e não na pasta da entidade (`remetente.py`).
     """
     candidatos: list[pathlib.Path] = []
     if pasta.is_dir():
-        candidatos += [f for f in pasta.rglob("*") if f.is_file()]
+        for f in pasta.rglob("*"):
+            partes = f.relative_to(pasta).parts
+            if partes[0] in _DO_COFRE and f.suffix.lower() == ".pdf":
+                continue
+            candidatos.append(f)
     candidatos += [raiz / "codigos_enviados.log",
                    raiz / "mensagens_enviadas.log"]
     for caminho in candidatos:
         try:
-            if (caminho.is_file() and caminho.suffix.lower() in _TEXTO
-                    and caminho.stat().st_size <= _TETO_VARREDURA):
+            if caminho.is_file() and not caminho.is_symlink():
                 yield caminho
         except OSError:
             continue
@@ -249,16 +269,29 @@ def _arquivos_de_texto(pasta: pathlib.Path, raiz: pathlib.Path):
 
 def _procurar(caminho: pathlib.Path, digitos: str, email: str) -> str:
     """Diz O QUE achou, nunca o valor. Vestígio com o CPF dentro seria um
-    segundo lugar com dado pessoal — e esta lista vai para uma resposta."""
+    segundo lugar com dado pessoal — e esta lista vai para uma resposta.
+
+    LÊ AOS PEDAÇOS, guardando o fim de um para o começo do outro: o que se
+    procura pode estar na emenda. E se o arquivo não se deixa ler, isso É
+    um achado — "não consegui olhar" não pode sair como "não há"."""
+    alvos = [("CPF", digitos.encode("ascii"))]
+    if email:
+        alvos.append(("e-mail", email.encode("utf-8")))
+    sobra = max(len(a) for _, a in alvos) - 1
     try:
-        texto = caminho.read_text(encoding="utf-8", errors="replace")
+        with open(caminho, "rb") as f:
+            rabo = b""
+            while True:
+                pedaco = f.read(_PEDACO)
+                if not pedaco:
+                    return ""
+                junto = rabo + pedaco
+                for rotulo, alvo in alvos:
+                    if alvo in junto:
+                        return rotulo
+                rabo = junto[-sobra:]
     except OSError:
-        return ""
-    if digitos in texto:
-        return "CPF"
-    if email and email in texto:
-        return "e-mail"
-    return ""
+        return "arquivo que não deu para ler"
 
 
 @contextlib.contextmanager

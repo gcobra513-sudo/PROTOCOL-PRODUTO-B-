@@ -55,6 +55,7 @@ from nucleo import dito, participacao, pendencia, teses
 from . import cofre as cofres
 from . import pdf_isolado
 from . import contas as contas_
+from . import despacho as despacho_
 from . import documentos_do_sindicato as lote
 from . import (
     acervo,
@@ -420,6 +421,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     exigir_bibliotecas()
     cfg.raiz.mkdir(parents=True, exist_ok=True)
     cadastro = entidades.Cadastro(cfg.raiz)
+    # O SEGREDO É O MESMO DE SEMPRE? Em ensaio ele é sorteado a cada subida,
+    # e lá não há quem proteger; fora dele, trocar o segredo desfaz os
+    # apagamentos em silêncio (`acesso.fixar_segredo`).
+    if not cfg.modo_ensaio:
+        acesso.fixar_segredo(cfg.raiz, cfg.segredo)
     portao = acesso.Portao(
         cfg.raiz,
         cfg.segredo,
@@ -441,6 +447,18 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if cfg.tem_remetente
         else remetente.ParaArquivo(cfg.raiz)
     )
+
+    # O E-MAIL DO CÓDIGO SAI POR FORA DO PEDIDO quando há servidor de e-mail
+    # de verdade: o tempo de resposta não pode dizer se o CPF é do cadastro
+    # (`despacho.py`). Com o remetente de arquivo, do ensaio, a escrita é
+    # local e fica onde está.
+    despacho = despacho_.Despacho() if cfg.tem_remetente else None
+
+    def _despachar(entregar) -> None:  # noqa: ANN001
+        if despacho is None:
+            entregar()
+        else:
+            despacho.mandar(entregar)
 
     if cfg.semente_demo:
         # Onde o disco não é persistente, a entidade de demonstração some a
@@ -508,6 +526,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     app.state.cadastro = cadastro
     app.state.portao = portao
     app.state.contas = contas
+    app.state.despacho = despacho
 
     if cfg.origens:
         app.add_middleware(
@@ -877,7 +896,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         portao.anotar_destino(ent.apelido, cpf, codigo, destino)
 
         try:
-            correio.enviar(destino, codigo, ent.nome, MINUTOS_DO_CODIGO)
+            _despachar(lambda: correio.enviar(
+                destino, codigo, ent.nome, MINUTOS_DO_CODIGO))
         except Exception as falha:  # noqa: BLE001
             # FALHA DE ENTREGA NÃO VIRA STATUS, e isto é a correção de um
             # oráculo de filiação.
@@ -1021,8 +1041,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
     def _mandar_codigo(ent, destino: str, codigo: str, marca: str) -> None:
         try:
-            correio.enviar(destino, codigo, ent.nome,
-                           contas_.MINUTOS_DO_CODIGO)
+            _despachar(lambda: correio.enviar(
+                destino, codigo, ent.nome, contas_.MINUTOS_DO_CODIGO))
         except Exception as falha:  # noqa: BLE001
             # Só o TIPO: o texto de uma recusa de SMTP traz o endereço.
             log.error("falha ao enviar código de conta ent=%s cpf=%s: %s",
@@ -1250,6 +1270,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         esperando = contas.identidades_esperando(ent.apelido)
         if not esperando:
             return {"esperando": []}
+        _auditar(ent, "ver_fila_de_identidades",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
         nomes = _nomes_da_base(ent)
         por_marcador = {portao.marcar_cpf(c): n for c, n in nomes.items()}
         return {"esperando": [
@@ -3056,6 +3078,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         SINDICATO TEM, nunca num digitado por alguém. Sem e-mail no rol, ou
         com o correio fora, não avisa, e o histórico diz."""
         pasta = ent.pasta(cfg.raiz)
+        # NO TETO DO DIA, NÃO SAI — e nada é anotado: a situação do caso já
+        # está gravada, e a pessoa a vê no portal. (`escritorios.py`)
+        if (escritorios.avisos_ao_filiado_hoje(pasta, caso.cpf)
+                >= escritorios.AVISOS_AO_FILIADO_POR_DIA):
+            return False
         saiu = False
         try:
             destino = rol.carregar(pasta).email_de(caso.cpf)

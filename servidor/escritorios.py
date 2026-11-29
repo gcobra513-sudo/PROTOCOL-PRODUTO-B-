@@ -444,6 +444,31 @@ def registrar(pasta_entidade: pathlib.Path, ato: str, *, cpf: str,
         })
 
 
+#: Quantos e-mails de "falta documento" UMA pessoa recebe por dia, somados
+#: todos os casos e escritórios. O e-mail sai em nome do sindicato, a mando
+#: do escritório: sem teto, marcar e desmarcar enchia a caixa de alguém.
+AVISOS_AO_FILIADO_POR_DIA = 2
+
+
+def avisos_ao_filiado_hoje(pasta_entidade: pathlib.Path, cpf: str, *,
+                           agora: dt.datetime | None = None) -> int:
+    """Quantos avisos SAÍRAM para esta pessoa nas últimas 24 horas."""
+    digitos = validacao.so_digitos(cpf)
+    desde = ((agora or dt.datetime.now(dt.UTC))
+             - dt.timedelta(hours=24)).isoformat(timespec="seconds")
+    quantos = 0
+    for bruta in _linhas(pasta_entidade):
+        try:
+            r = json.loads(bruta)
+        except json.JSONDecodeError:
+            continue
+        if (r.get("ato") == "aviso" and r.get("para") == "filiado"
+                and r.get("saiu") and r.get("cpf") == digitos
+                and str(r.get("quando") or "") >= desde):
+            quantos += 1
+    return quantos
+
+
 def _passo(r: dict, nomes: dict[str, str]) -> str:
     """Um ato do arquivo, em uma frase. Vazio para o que não se conhece:
     passo inventado num histórico é pior que passo nenhum."""

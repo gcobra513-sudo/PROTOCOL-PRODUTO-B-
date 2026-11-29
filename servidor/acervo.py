@@ -414,7 +414,12 @@ def _achados_de_repeticao(pessoas: list[Pessoa]) -> dict[int, Achado]:
 TETO_DO_XLSX_ABERTO = 200 * 1024 * 1024
 #: Teto de linhas. Planilha de sindicato não tem um milhão de linhas; a que
 #: tem é erro de exportação (o Excel "usando" a folha inteira).
-TETO_DE_LINHAS_DO_XLSX = 300_000
+TETO_DE_LINHAS = 300_000
+TETO_DE_LINHAS_DO_XLSX = TETO_DE_LINHAS     # o nome antigo, para quem o usa
+#: Teto de colunas. A planilha mais larga que um sindicato mandou tinha
+#: algumas dezenas; uma folha do Excel aceita 16 mil, e cada uma vira uma
+#: chave em cada linha lida.
+TETO_DE_COLUNAS = 200
 
 
 def _celula(valor) -> str:
@@ -486,11 +491,19 @@ def _linhas_de_xlsx(corpo: bytes) -> tuple[list[str], list[dict[str, str]]]:
             cabecalho = [_celula(c) for c in bruta]
             if any(cabecalho):
                 break
+        while cabecalho and not cabecalho[-1]:
+            cabecalho.pop()         # células vazias à direita não são colunas
+        if len(cabecalho) > TETO_DE_COLUNAS:
+            raise AcervoIlegivel(
+                f"a planilha tem {len(cabecalho)} colunas, e o limite é "
+                f"{TETO_DE_COLUNAS} — confira se a exportação não levou a "
+                f"folha inteira")
         registros: list[dict[str, str]] = []
         for n, bruta in enumerate(linhas):
-            if n >= TETO_DE_LINHAS_DO_XLSX:
+            bruta = bruta[:len(cabecalho)]
+            if n >= TETO_DE_LINHAS:
                 raise AcervoIlegivel(
-                    f"a planilha tem mais de {TETO_DE_LINHAS_DO_XLSX} "
+                    f"a planilha tem mais de {TETO_DE_LINHAS} "
                     f"linhas — confira se a exportação não levou a folha "
                     f"inteira"
                 )
@@ -553,6 +566,14 @@ def ler_bytes(corpo: bytes, nome: str) -> tuple[list[Pessoa], list[str]]:
         leitor = csv.DictReader(io.StringIO(texto),
                                 delimiter=_separador(primeira))
         cabecalho = list(leitor.fieldnames or [])
+        if len(cabecalho) > TETO_DE_COLUNAS:
+            return [], [f"{nome} tem {len(cabecalho)} colunas, e o limite é "
+                        f"{TETO_DE_COLUNAS} — confira o separador e a "
+                        f"exportação"]
+        # CONTADAS ANTES DE LER: `splitlines` não monta dicionário nenhum.
+        if texto.count("\n") > TETO_DE_LINHAS + 1:
+            return [], [f"{nome} tem mais de {TETO_DE_LINHAS} linhas. "
+                        f"Divida a planilha em partes."]
         registros = leitor
 
     mapa: dict[str, str] = {}

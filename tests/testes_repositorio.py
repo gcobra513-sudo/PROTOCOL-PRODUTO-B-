@@ -817,6 +817,63 @@ def t_nada_que_demora_roda_na_linha_que_atende_todo_mundo():
     checa(not achados, "trabalho demorado na linha que atende todos: " + "; ".join(achados))
 
 
+def t_toda_rota_que_mostra_gente_deixa_registro():
+    """AUDITORIA DE 29/11/2026, item 12. "Quem viu o dado de quem" só tem
+    resposta se a rota registrou. Toda rota de gestor e de escritório chama
+    `_auditar` — ou está na lista abaixo, com o motivo escrito. Rota nova
+    que não registra falha aqui, e não numa investigação."""
+    import ast
+
+    DISPENSADAS = {
+        "ver_entidade": "pública: nome do sindicato, sem dado de pessoa",
+        "apagar_filiado": "o registro é o próprio pedido de apagamento, "
+                          "gravado para sempre com quem pediu",
+        "enviar_documentos_do_sindicato": "registra em `_abrir_e_processar`",
+        "atender_o_escritorio": "chama `casos_do_escritorio`, que registra",
+        "visao_unica_do_escritorio": "idem, sindicato por sindicato",
+        "atender_o_escritorio_em_todos": "idem",
+        "exportar_pessoas": "registro SÍNCRONO próprio: sem ele não exporta",
+        "atender_o_gestor": "responde com `ver_panorama` e `ver_completude`, "
+                            "que registram",
+    }
+    arvore = ast.parse((RAIZ / "servidor" / "app.py").read_text(encoding="utf-8"))
+    sem, vistas = [], 0
+    for no in ast.walk(arvore):
+        if not isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for d in no.decorator_list:
+            if not (isinstance(d, ast.Call) and d.args
+                    and isinstance(d.args[0], ast.Constant)
+                    and str(d.args[0].value).startswith(
+                        ("/api/entidade/", "/api/escritorio"))):
+                continue
+            vistas += 1
+            chama = {c.func.id for c in ast.walk(no)
+                     if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+            if "_auditar" not in chama and no.name not in DISPENSADAS:
+                sem.append(f"{no.name} ({d.args[0].value})")
+    checa(vistas >= 20, f"só {vistas} rotas — o arquivo mudou de forma?")
+    checa(not sem, "rota que mostra gente e não registra: " + "; ".join(sem))
+    usadas = {no.name for no in ast.walk(arvore)
+              if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    checa(set(DISPENSADAS) <= usadas,
+          f"dispensa de rota que não existe mais: {set(DISPENSADAS) - usadas}")
+
+
+def t_o_volume_de_producao_tem_copia_de_seguranca():
+    """AUDITORIA DE 29/11/2026, item 7. O diário e as contas moram no volume
+    do Fly, e o banco não os refaz. A retenção da fotografia diária fica
+    escrita no `fly.toml`, e não numa configuração feita à mão e esquecida."""
+    import re
+
+    texto = (RAIZ / "fly.toml").read_text(encoding="utf-8")
+    achado = re.search(r"^\s*snapshot_retention\s*=\s*(\d+)", texto, re.M)
+    checa(achado is not None and int(achado.group(1)) >= 7,
+          "fly.toml sem `snapshot_retention` de pelo menos 7 dias")
+    checa("Cópia de segurança" in (RAIZ / "docs" / "hospedagem.md").read_text("utf-8"),
+          "docs/hospedagem.md não diz como voltar a cópia")
+
+
 TESTES = [
     ("as dependências estão travadas, com impressão digital",
      t_as_dependencias_estao_travadas),
@@ -852,6 +909,10 @@ TESTES = [
     ("a produção não carrega a demonstração", t_a_producao_nao_carrega_a_demonstracao),
     ("nada que demora roda na linha que atende todos",
      t_nada_que_demora_roda_na_linha_que_atende_todo_mundo),
+    ("toda rota que mostra gente deixa registro",
+     t_toda_rota_que_mostra_gente_deixa_registro),
+    ("o volume de produção tem cópia de segurança",
+     t_o_volume_de_producao_tem_copia_de_seguranca),
 ]
 
 

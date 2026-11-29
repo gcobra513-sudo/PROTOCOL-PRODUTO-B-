@@ -206,8 +206,10 @@ def teste_entidade_de_demonstracao_roda_em_qualquer_regiao():
         "PROTOCOL_SMTP_REMETENTE": "portal@exemplo.org",
     })
     r = TestClient(criar_app(cfg)).get("/api/entidade/demo-teste")
-    checa(r.status_code == 200,
-          f"a trava de região fechou a demonstração: {r.status_code}")
+    # 29/11/2026: fora do ensaio NÃO HÁ demonstração. Era por ela que um
+    # sindicato de verdade chamado `demo-…` escapava desta trava.
+    checa(r.status_code == 403,
+          f"servidor de produção atendeu entidade `demo-`: {r.status_code}")
     print("  ok     a demonstração roda em qualquer região")
 
 
@@ -292,8 +294,10 @@ def teste_entidade_real_sem_banco_e_recusada():
           or "registr" in r.text.lower(),
           f"a recusa não explica que é a auditoria: {r.text[:300]}")
     r = cliente.get("/api/entidade/demo-teste")
-    checa(r.status_code == 200,
-          f"a trava de auditoria fechou a demonstração: {r.status_code}")
+    # 29/11/2026: fora do ensaio NÃO HÁ demonstração. Era por ela que um
+    # sindicato de verdade chamado `demo-…` escapava desta trava.
+    checa(r.status_code == 403,
+          f"servidor de produção atendeu entidade `demo-`: {r.status_code}")
     print("  ok     entidade real exige banco; a demonstração não")
 
 

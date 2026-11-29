@@ -167,3 +167,37 @@ dobro do preço do Lightsail em troca de não administrar servidor.
     que algumas leituras tratam como transferência mesmo com o dado
     armazenado aqui. Isso é interpretação jurídica — **levar a quem assina.**
     É essa dúvida que faz a Magalu valer mais do que custa.
+
+
+## Cópia de segurança (o que existe, e como voltar)
+
+São três lugares, e cada um tem a sua cópia:
+
+| onde | o que guarda | cópia |
+|---|---|---|
+| volume do Fly (`/dados`) | diário dos envios, rol, contas, sessões, histórico dos escritórios | fotografia diária, guardada 14 dias (`snapshot_retention` no `fly.toml`) |
+| banco (Supabase, São Paulo) | a projeção de consulta, os pedidos de apagamento | cópia diária do plano Pro |
+| cofre (Supabase Storage, São Paulo) | os PDFs | **não há cópia além do próprio depósito** — conferir o versionamento ao entrar em produção |
+
+Para voltar o volume a um dia anterior:
+
+```bash
+fly volumes snapshots list vol_r68jxoj125m5e7j4
+```
+
+```bash
+fly volumes create protocol_dados --snapshot-id <id> --region gru -a protocol-producao
+```
+
+Depois, apontar a máquina para o volume novo e subir de novo.
+
+**Quem pediu para ser apagado não volta com a cópia.** O pedido de
+apagamento mora no banco, e o servidor confere por ele antes de mostrar ou
+regravar qualquer pessoa (`tests/testes_apagamento.py`,
+"restaurar backup não ressuscita"). Mas a fotografia em si guarda o dado por
+até 14 dias depois do apagamento: é o prazo a informar ao titular.
+
+**O segredo (`PROTOCOL_SEGREDO`) não está na cópia** — está nos segredos do
+Fly. Sem ele o volume restaurado não serve: os marcadores não casam, e o
+servidor se recusa a subir (`acesso.fixar_segredo`). Guardar o segredo num
+cofre de senhas, fora do Fly, é com quem opera.
