@@ -62,7 +62,15 @@ quanto.**
   o trecho de onde saiu.
 - **Nada nominal sai sem homologação humana.** O software prepara; quem
   assina é advogado.
-- **O e-mail do portão vem do sindicato**, nunca de quem digita. Sem senha.
+- **O filiado cria a própria conta, com o e-mail dele e uma senha**
+  (decidido em 29/11/2026; antes o e-mail vinha só do sindicato e não havia
+  senha). A conta nasce **não verificada** e, enquanto não for, **não vê nada
+  que o sindicato sabe sobre a pessoa** — só envia documentos e vê o que ela
+  mesma enviou. Vira verificada por prova: o e-mail é o que o sindicato tem,
+  ou o documento de identidade conferiu. Conta não verificada não segura o
+  CPF de ninguém; a verificada ninguém substitui.
+- **Gestor e escritório entram por código no e-mail que o sindicato
+  cadastrou**, sem senha e sem cadastro livre: veem dados de muita gente.
 - **Um sindicato nunca vê o dado de outro, e nós também não.** A política é
   do banco, não da consulta.
 - **Dado de filiado não sai do Brasil.** Nem para nuvem, nem para modelo de

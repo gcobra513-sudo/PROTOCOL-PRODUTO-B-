@@ -46,6 +46,7 @@ SUITES = [
     "tests/testes_fichas.py",
     "tests/testes_cofre.py",
     "tests/testes_tribunais.py",
+    "tests/testes_contas.py",
     "tests/testes_escritorios.py",
     "tests/testes_teses.py",
     "tests/testes_sindicatos.py",
