@@ -452,10 +452,12 @@ def _nome_livre(guarda, ent: Entidade, cpf: str, ja: list[str], d) -> str:
     passava por cima do primeiro. Se o MESMO arquivo já está lá, o nome é o
     dele: reenviar não multiplica.
     """
+    # O NOME É O DO SINDICATO (`<tipo>-s<N>.pdf`), nunca o do contrato do
+    # filiado: os dois não disputam nome, e o reenvio da pessoa sabe o que é
+    # dela e o que não é (`cofre.e_do_sindicato`).
     indice = 1
     while True:
-        nome = (f"{d.tipo}.pdf" if indice == 1 and d.tipo != lote.OUTRO
-                else f"{d.tipo}-{indice}.pdf")
+        nome = cofres.nome_do_sindicato(d.tipo, indice)
         if nome not in ja or guarda.ler(ent, cpf, nome) == d.corpo:
             return nome
         indice += 1

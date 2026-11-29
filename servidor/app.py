@@ -1112,6 +1112,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             if conta is None:
                 raise _problema(401, contas_.CODIGO_NAO_VALE)
         _auditar(ent, "criar_conta", quem_hash=portao.marcar_cpf(cpf))
+        _liberar_o_que_esperava(ent, cpf, conta)
         return _abrir_para_a_conta(ent, cpf, conta)
 
     @app.post("/api/conta/entrar")
@@ -1139,7 +1140,15 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """A tela pergunta: esta sessão é de conta, e está verificada? Não
         diz mais nada — nem o e-mail."""
         sessao = _sessao_de(pedido, aceita_nao_verificada=True)
-        return {"conta": sessao.por_conta, "verificada": _e_verificada(sessao)}
+        estado = {"conta": sessao.por_conta,
+                  "verificada": _e_verificada(sessao)}
+        # O QUE ELA MESMA ENVIOU e ainda espera: nomes e data, nada mais.
+        if sessao.por_conta and not estado["verificada"]:
+            envio = contas.envio_pelo_marcador(sessao.entidade, sessao.cpf_hash)
+            if envio is not None:
+                estado["enviado"] = {"quando": envio.quando,
+                                     "arquivos": envio.arquivos}
+        return estado
 
     @app.post("/api/conta/esqueci")
     def esqueci_a_senha(corpo: dict, pedido: Request) -> JSONResponse:
@@ -2377,7 +2386,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if not arquivos:
             raise _problema(422, "envie os documentos, ou um .zip com eles")
 
-        recebidos: list[tuple[str, bytes]] = []
+        brutos: list[tuple[str, bytes]] = []
         total = 0
         for arquivo in arquivos:
             nome = _nome_de_envio(arquivo)
@@ -2389,6 +2398,17 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     "o envio passa do limite. Mande os documentos em "
                     "partes menores.",
                 )
+            brutos.append((nome, corpo))
+        # Abrir o .zip descomprime até centenas de MB: fora da linha que
+        # atende todo mundo, junto com o resto do trabalho pesado.
+        return await run_in_threadpool(
+            _abrir_e_processar, ent, sessao.cpf_hash, brutos, confirmar)
+
+    def _abrir_e_processar(ent, quem_hash: str,
+                           brutos: list[tuple[str, bytes]],
+                           confirmar: str) -> dict:
+        recebidos: list[tuple[str, bytes]] = []
+        for nome, corpo in brutos:
             if nome.lower().endswith(".zip"):
                 try:
                     recebidos += lote.abrir_zip(corpo)
@@ -2400,9 +2420,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 recebidos.append((nome, corpo))
         if not recebidos:
             raise _problema(422, "não havia nenhum PDF no envio")
-        _auditar(ent, "enviar_documentos", quem_hash=sessao.cpf_hash)
-        return await run_in_threadpool(
-            _processar_documentos, ent, recebidos, confirmar)
+        _auditar(ent, "enviar_documentos", quem_hash=quem_hash)
+        return _processar_documentos(ent, recebidos, confirmar)
 
     # --------------------------------------------- o rol de substituídos
 
@@ -3638,6 +3657,133 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "tem_acervo": caminho_acervo.is_file(),
         }
 
+    def _gravar_cadastro(ent: entidades.Entidade, limpa: dict,
+                         recebidos: dict[str, bytes], aguardando: list[str]):
+        """Grava o cadastro e o espelha no banco. QUEM CHAMA SEGURA A TRAVA
+        DO APAGAMENTO — é o mesmo caminho para o envio de quem provou ser a
+        pessoa e para o que esperava a verificação dela."""
+        recibo = deposito.depositar(ent, cfg.raiz, limpa, recebidos,
+                                    aguardando_leitura=tuple(aguardando))
+
+        # ESPELHA NO BANCO, DEPOIS DO DIÁRIO. A ordem é a mesma do depósito e
+        # pelo mesmo motivo: o diário é a autoridade. Se o banco falhar, o
+        # envio já está gravado e `banco.reconstruir` o recupera — por isso
+        # a falha aqui vira log e não 500: a pessoa não perde o cadastro por
+        # causa de um banco fora do ar, e nada se perdeu de fato.
+        #
+        # E OS ACHADOS SÃO EXTRAÍDOS AQUI, UMA VEZ. Antes, a leitura do PDF
+        # acontecia a cada carregamento da tela do filiado, e nunca para o
+        # painel do sindicato — ler a base inteira a cada pedido é consulta
+        # de minutos para responder uma página.
+        if cfg.tem_banco:
+            try:
+                # SÓ O QUE CHEGOU, não o diário inteiro.
+                #
+                # Esta linha passava `deposito.ler_diario(...)` — TODOS os
+                # registros. `reconstruir` é a função de RECUPERAÇÃO: ela
+                # existe para refazer a projeção a partir do diário todo, e
+                # estava sendo usada como escrita incremental de um envio.
+                # Como o diário é append-only e nunca é podado, o pedido do
+                # filiado número N custava O(N), e a campanha inteira O(N²).
+                #
+                # Medido: 279 comandos SQL num diário de 12 registros, 21 por
+                # registro já existente. Na escala que a arquitetura nomeia,
+                # 4.812 filiados, são ~101 mil comandos numa transação só —
+                # contra um banco pela rede, minutos de transação aberta por
+                # cadastro. A ironia é que o comentário logo abaixo já dizia
+                # que ler a base inteira a cada pedido é consulta de minutos
+                # para responder uma página.
+                #
+                # A recuperação pelo diário inteiro continua existindo, e
+                # tem teste próprio — ela só deixou de rodar aqui.
+                banco.reconstruir(cfg.banco_url, ent.apelido,
+                                  [recibo.registro],
+                                  consentimento_novo=True)
+                for nome, corpo in recebidos.items():
+                    banco.guardar_achados(
+                        cfg.banco_url, ent.apelido, limpa["cpf"],
+                        hashlib.sha256(corpo).hexdigest(),
+                        documentos.ler_pdf(corpo),
+                    )
+            except Exception:  # noqa: BLE001
+                log.exception(
+                    "ESPELHO falhou para ent=%s protocolo=%s — o diário está "
+                    "gravado; refaça com banco.reconstruir",
+                    ent.apelido, recibo.protocolo,
+                )
+        return recibo
+
+    def _guardar_a_espera(ent: entidades.Entidade, cpf: str, linha: str,
+                          recebidos: dict[str, bytes],
+                          aguardando: list[str]) -> dict:
+        digitos = conta.so_digitos(cpf)
+        # O FORMULÁRIO PRIMEIRO: se a gravação dos arquivos cair no meio,
+        # sobra um envio sem arquivo (que a liberação recusa), e não
+        # arquivos de ninguém.
+        try:
+            contas.guardar_envio(ent.apelido, cpf, linha, aguardando,
+                                 arquivos=recebidos)
+        except contas_.Recusa:
+            raise _problema(401, "sessão inválida ou expirada") from None
+        cofres.padrao(cfg.raiz).guardar_a_espera(ent, digitos, recebidos)
+        return {
+            "a_espera": True,
+            "protocolo": "",
+            "recebido_em": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "entidade": ent.apelido,
+            "arquivos": {n: hashlib.sha256(c).hexdigest()
+                         for n, c in sorted(recebidos.items())},
+            "substituiu": "",
+            "substituiu_protocolo": "",
+            "aguardando_leitura": [],
+        }
+
+    def _liberar_o_que_esperava(ent: entidades.Entidade, cpf: str,
+                                da_conta) -> None:
+        """A conta acabou de ser criada ou verificada: o que esperava em
+        nome deste CPF entra, some, ou continua esperando.
+
+        ENTRA só se a conta está VERIFICADA e o envio é do MESMO e-mail —
+        quem enviou é quem acabou de provar ser a pessoa. De outro e-mail
+        `contas.confirmar` já o apagou, e aqui somem os arquivos. NUNCA
+        derruba a criação da conta: se a liberação falhar, o envio continua
+        esperando e a falha vai para o log.
+        """
+        digitos = conta.so_digitos(cpf)
+        guarda = cofres.padrao(cfg.raiz)
+        try:
+            with deposito.travada(ent.pasta(cfg.raiz),
+                                  deposito.TRAVA_DO_APAGAMENTO):
+                envio = contas.envio_a_espera(ent.apelido, cpf)
+                if envio is None:
+                    guarda.soltar_a_espera(ent, digitos)
+                    return
+                if not da_conta.verificada or envio.email != da_conta.email:
+                    return
+                arquivos = guarda.a_espera(ent, digitos)
+                bruta = json.loads(envio.linha)
+                if (not arquivos or conta.conferir(bruta)
+                        or not _da_base(ent, cpf)):
+                    # Não dá para saber o que a pessoa quis enviar: não se
+                    # adivinha. Ela envia de novo, agora verificada.
+                    contas.soltar_envio(ent.apelido, cpf)
+                    guarda.soltar_a_espera(ent, digitos)
+                    return
+                limpa = conta.normalizar(bruta)
+                if conta.so_digitos(limpa["cpf"]) != digitos:
+                    contas.soltar_envio(ent.apelido, cpf)
+                    guarda.soltar_a_espera(ent, digitos)
+                    return
+                recibo = _gravar_cadastro(ent, limpa, arquivos,
+                                          list(envio.aguardando))
+                contas.soltar_envio(ent.apelido, cpf)
+                guarda.soltar_a_espera(ent, digitos)
+                log.info("cadastro que esperava LIBERADO ent=%s protocolo=%s",
+                         ent.apelido, recibo.protocolo)
+        except Exception:  # noqa: BLE001
+            log.exception("a liberação do envio que esperava falhou ent=%s",
+                          ent.apelido)
+
     @app.post("/api/cadastro")
     async def receber_cadastro(
         pedido: Request,
@@ -3645,6 +3791,33 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         linha: Annotated[str, Form()],
         arquivos: Annotated[list[UploadFile], Form()],
     ) -> dict:
+        """Recebe o cadastro — e ENTREGA O TRABALHO A OUTRA LINHA.
+
+        Tudo o que demora (abrir PDF, esperar a tranca do sindicato, gravar
+        no depósito, falar com o banco) rodava AQUI, na linha que atende
+        todos os pedidos. Um lote grande do sindicato segurando a tranca, ou
+        um PDF lento, e o servidor inteiro parava — a conferência de saúde
+        inclusive (auditoria de 29/11/2026). Esta função só confere a sessão
+        e lê os bytes, com teto; o resto vai para a fila de trabalho.
+        """
+        # A SESSÃO ANTES DE LER: quem não entrou não ocupa memória com
+        # arquivo. (É conferida de novo lá dentro, com a tranca tomada.)
+        try:
+            _abrir_sessao(token, para_enviar=True)
+        except acesso.SessaoInvalida as e:
+            raise _problema(401, str(e)) from None
+        lidos: list[tuple[str, bytes]] = []
+        total = 0
+        for arquivo in arquivos:
+            corpo = await _ler_limitado(arquivo, LIMITE_ARQUIVO_BYTES)
+            total += len(corpo)
+            if total > cfg.teto_do_pacote:
+                raise _problema(413, "o pacote de arquivos passa do limite")
+            lidos.append((arquivo.filename or "", corpo))
+        return await run_in_threadpool(_receber_cadastro, token, linha, lidos)
+
+    def _receber_cadastro(token: str, linha: str,
+                          lidos: list[tuple[str, bytes]]) -> dict:
         try:
             sessao = _abrir_sessao(token, para_enviar=True)
         except acesso.SessaoInvalida as e:
@@ -3682,15 +3855,14 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         #: Os arquivos que ABREM mas não têm texto que a máquina leia.
         aguardando: list[str] = []
         total = 0
-        for arquivo in arquivos:
-            nome = (arquivo.filename or "").strip()
+        for nome_bruto, corpo in lidos:
+            nome = nome_bruto.strip()
             if not _nome_de_documento_valido(nome):
                 # O nome vindo do cliente NUNCA vira caminho: ou é um dos
                 # nomes do contrato, ou o pedido morre aqui.
                 raise _problema(422, f"arquivo fora do contrato: {nome!r}")
             if nome in recebidos:
                 raise _problema(422, f"arquivo {nome} veio duas vezes")
-            corpo = await _ler_limitado(arquivo, LIMITE_ARQUIVO_BYTES)
             total += len(corpo)
             if total > cfg.teto_do_pacote:
                 raise _problema(413, "o pacote de arquivos passa do limite")
@@ -3752,67 +3924,24 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             except acesso.SessaoInvalida as e:
                 raise _problema(401, str(e)) from None
 
+            # A CONTA QUE AINDA NÃO PROVOU SER A PESSOA ENVIA — E O ENVIO
+            # ESPERA. Ele não entra na pasta, no diário nem no banco: bastava
+            # saber o CPF de alguém da base para criar uma conta e mandar o
+            # primeiro cadastro em nome dela, e o sindicato o via como dela
+            # (auditoria de 29/11/2026). O que espera só vira cadastro
+            # quando a conta de quem enviou for verificada.
+            if not _e_verificada(sessao):
+                saida = _guardar_a_espera(ent, limpa["cpf"], linha,
+                                          recebidos, aguardando)
+                portao.gastar_sessao(token)
+                log.info("cadastro À ESPERA de verificação ent=%s arquivos=%d",
+                         ent.apelido, len(recebidos))
+                return saida
+
             anterior = deposito.ja_cadastrado(ent, cfg.raiz, limpa["cpf"])
-            # A CONTA NÃO VERIFICADA ENVIA, MAS NÃO TROCA. Um reenvio manda
-            # os documentos anteriores para o histórico; se bastasse saber o
-            # CPF para reenviar, qualquer um trocaria a sentença de outra
-            # pessoa por um arquivo qualquer. Quem ainda não tem cadastro
-            # pode fazer o primeiro; para reenviar, verifica-se. (Conferido
-            # AQUI, com a trava tomada: antes dela, dois pedidos passariam
-            # juntos pela conferência.)
-            if anterior and not _e_verificada(sessao):
-                raise _recusa_de_nao_verificada()
-            recibo = deposito.depositar(ent, cfg.raiz, limpa, recebidos,
-                                        aguardando_leitura=tuple(aguardando))
+            recibo = _gravar_cadastro(ent, limpa, recebidos, aguardando)
             # Um token, um envio.
             portao.gastar_sessao(token)
-
-            # ESPELHA NO BANCO, DEPOIS DO DIÁRIO. A ordem é a mesma do depósito e
-            # pelo mesmo motivo: o diário é a autoridade. Se o banco falhar, o
-            # envio já está gravado e `banco.reconstruir` o recupera — por isso
-            # a falha aqui vira log e não 500: a pessoa não perde o cadastro por
-            # causa de um banco fora do ar, e nada se perdeu de fato.
-            #
-            # E OS ACHADOS SÃO EXTRAÍDOS AQUI, UMA VEZ. Antes, a leitura do PDF
-            # acontecia a cada carregamento da tela do filiado, e nunca para o
-            # painel do sindicato — ler a base inteira a cada pedido é consulta
-            # de minutos para responder uma página.
-            if cfg.tem_banco:
-                try:
-                    # SÓ O QUE CHEGOU, não o diário inteiro.
-                    #
-                    # Esta linha passava `deposito.ler_diario(...)` — TODOS os
-                    # registros. `reconstruir` é a função de RECUPERAÇÃO: ela
-                    # existe para refazer a projeção a partir do diário todo, e
-                    # estava sendo usada como escrita incremental de um envio.
-                    # Como o diário é append-only e nunca é podado, o pedido do
-                    # filiado número N custava O(N), e a campanha inteira O(N²).
-                    #
-                    # Medido: 279 comandos SQL num diário de 12 registros, 21 por
-                    # registro já existente. Na escala que a arquitetura nomeia,
-                    # 4.812 filiados, são ~101 mil comandos numa transação só —
-                    # contra um banco pela rede, minutos de transação aberta por
-                    # cadastro. A ironia é que o comentário logo abaixo já dizia
-                    # que ler a base inteira a cada pedido é consulta de minutos
-                    # para responder uma página.
-                    #
-                    # A recuperação pelo diário inteiro continua existindo, e
-                    # tem teste próprio — ela só deixou de rodar aqui.
-                    banco.reconstruir(cfg.banco_url, ent.apelido,
-                                      [recibo.registro],
-                                      consentimento_novo=True)
-                    for nome, corpo in recebidos.items():
-                        banco.guardar_achados(
-                            cfg.banco_url, ent.apelido, limpa["cpf"],
-                            hashlib.sha256(corpo).hexdigest(),
-                            documentos.ler_pdf(corpo),
-                        )
-                except Exception:  # noqa: BLE001
-                    log.exception(
-                        "ESPELHO falhou para ent=%s protocolo=%s — o diário está "
-                        "gravado; refaça com banco.reconstruir",
-                        ent.apelido, recibo.protocolo,
-                    )
 
         log.info(
             "cadastro gravado ent=%s protocolo=%s arquivos=%d substituiu=%s",

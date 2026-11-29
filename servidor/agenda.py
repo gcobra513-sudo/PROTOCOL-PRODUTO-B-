@@ -31,10 +31,30 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
+import subprocess
 
 from .banco import sessao
 
 log = logging.getLogger("protocol.agenda")
+
+# O LOG SAI DA MÁQUINA. Em produção ele vai para o serviço de log da
+# hospedagem, que guarda e indexa fora do nosso banco e fora da nossa regra
+# de apagamento. Então o que identifica alguém é trocado por uma marca ANTES
+# de virar linha de log — aqui, no único lugar por onde a saída de toda
+# ferramenta diária passa, e não em cada `print` de cada ferramenta (que é
+# onde a próxima ferramenta esqueceria). Quem ficou sem aviso, o operador vê
+# rodando a ferramenta à mão, na máquina.
+_PROCESSO = re.compile(r"(?<!\d)\d{7}-?\d{2}\.?\d{4}\.?\d\.?\d{2}\.?\d{4}(?!\d)")
+_CPF = re.compile(r"(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)")
+_EMAIL = re.compile(r"[^\s@'\"<>()]+@[^\s@'\"<>()]+")
+
+
+def sem_pessoa(texto: str) -> str:
+    """O texto, sem número de processo, CPF nem e-mail."""
+    texto = _PROCESSO.sub("[processo]", texto)
+    texto = _CPF.sub("[CPF]", texto)
+    return _EMAIL.sub("[e-mail]", texto)
 
 #: Na ordem em que rodam.
 #:
@@ -249,7 +269,6 @@ def tarefas_padrao(cfg):
     sozinho é o que ninguém olha.
     """
     import os as _os
-    import subprocess
     import sys as _sys
     from pathlib import Path as _Path
 
@@ -282,15 +301,15 @@ def tarefas_padrao(cfg):
                                env=ambiente)
             # O STDOUT DESTAS FERRAMENTAS É RELATÓRIO PARA HUMANO, e por
             # desenho contém CPF e e-mail de quem ficou sem aviso, e
-            # números de processo. Ele vai para o LOG, que é canal de
-            # operador, e nunca para o `detalhe`, que é coluna lida por
-            # quem monitora. O agendador precisa do código de saída.
+            # números de processo. Ele nunca vai para o `detalhe`, que é
+            # coluna lida por quem monitora, e só vai para o LOG depois de
+            # `sem_pessoa`. O agendador precisa do código de saída.
             if r.stdout and r.stdout.strip():
                 log.info("%s em %s: %s", programa, entidade,
-                         r.stdout.strip())
+                         sem_pessoa(r.stdout.strip()))
             if r.stderr and r.stderr.strip():
                 log.warning("%s em %s (stderr): %s", programa, entidade,
-                            r.stderr.strip())
+                            sem_pessoa(r.stderr.strip()))
             if r.returncode not in (0, 1):
                 raise RuntimeError(f"{programa} saiu com {r.returncode}")
             # Código 1 é "rodou, mas algo ficou de fora" — e isso É uma falha

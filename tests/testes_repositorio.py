@@ -778,6 +778,45 @@ def t_a_producao_nao_carrega_a_demonstracao():
           "o fly.toml liga a demonstração")
 
 
+def t_nada_que_demora_roda_na_linha_que_atende_todo_mundo():
+    """AUDITORIA DE 29/11/2026. O servidor atende todos os pedidos numa
+    linha só. O envio do cadastro abria PDF, esperava a tranca do sindicato
+    e gravava no depósito NESSA linha: um lote grande em andamento, ou um
+    PDF lento, e ninguém mais era atendido.
+
+    Rota `async def` não chama, diretamente, nada da lista abaixo. O que
+    demora vai para a fila de trabalho (`run_in_threadpool`).
+    """
+    import ast
+
+    DEMORA = {("validacao", "examinar_pdf"), ("documentos", "ler_pdf"),
+              ("lote", "abrir_zip"), ("lote", "casar"),
+              ("deposito", "travada"), ("deposito", "depositar"),
+              ("pdf_isolado", "abrir"), ("ingestao", "gravar_documentos"),
+              ("ingestao", "gravar_planilha"), ("acervo", "ler_bytes")}
+    arvore = ast.parse((RAIZ / "servidor" / "app.py").read_text(encoding="utf-8"))
+    achados = []
+
+    def chamadas_diretas(no):
+        for filho in ast.iter_child_nodes(no):
+            if isinstance(filho, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue                    # outra função: outra conversa
+            if isinstance(filho, ast.Call) and isinstance(filho.func, ast.Attribute) \
+                    and isinstance(filho.func.value, ast.Name):
+                yield filho.func.value.id, filho.func.attr, filho.lineno
+            yield from chamadas_diretas(filho)
+
+    vistas = 0
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.AsyncFunctionDef):
+            vistas += 1
+            for modulo, funcao, linha in chamadas_diretas(no):
+                if (modulo, funcao) in DEMORA:
+                    achados.append(f"{no.name}: {modulo}.{funcao} (linha {linha})")
+    checa(vistas >= 3, f"só {vistas} rotas async — o arquivo mudou de forma?")
+    checa(not achados, "trabalho demorado na linha que atende todos: " + "; ".join(achados))
+
+
 TESTES = [
     ("as dependências estão travadas, com impressão digital",
      t_as_dependencias_estao_travadas),
@@ -811,6 +850,8 @@ TESTES = [
     ("o ensaio conhece cada comando do passo a passo",
      t_o_ensaio_conhece_cada_comando_do_passo_a_passo),
     ("a produção não carrega a demonstração", t_a_producao_nao_carrega_a_demonstracao),
+    ("nada que demora roda na linha que atende todos",
+     t_nada_que_demora_roda_na_linha_que_atende_todo_mundo),
 ]
 
 

@@ -62,11 +62,12 @@ import base64
 import datetime as dt
 import hashlib
 import hmac
+import json
 import pathlib
 import re
 import secrets
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .acesso import marcador_de_cpf, marcar_com
 from .validacao import so_digitos
@@ -149,6 +150,21 @@ CREATE TABLE IF NOT EXISTS contagens (
     quando TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_contagens ON contagens (tipo, chave, quando);
+-- O ENVIO DE QUEM AINDA NÃO PROVOU SER A PESSOA. O formulário fica aqui (os
+-- documentos, no cofre, na área de espera) e não entra no cadastro de
+-- ninguém. `email` é o da conta que enviou: é ele que amarra o envio a quem
+-- o fez, e só a verificação de uma conta com o MESMO e-mail o libera.
+CREATE TABLE IF NOT EXISTS envios (
+    entidade TEXT NOT NULL,
+    cpf_hash TEXT NOT NULL,
+    email TEXT NOT NULL,
+    linha TEXT NOT NULL,
+    aguardando TEXT NOT NULL DEFAULT '[]',
+    -- só os NOMES dos arquivos, para a pessoa ver o que ela enviou
+    arquivos TEXT NOT NULL DEFAULT '[]',
+    quando TEXT NOT NULL,
+    PRIMARY KEY (entidade, cpf_hash)
+);
 """
 
 
@@ -166,6 +182,16 @@ class SenhaFraca(ValueError):
 
 NAO_CONFERE = "CPF ou senha não conferem."
 CODIGO_NAO_VALE = "Este código não vale. Peça outro."
+
+
+@dataclass(frozen=True)
+class Envio:
+    """O que uma conta não verificada enviou, e espera."""
+    email: str
+    linha: str
+    aguardando: list
+    quando: str
+    arquivos: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -233,7 +259,7 @@ def _abrir(caminho: pathlib.Path) -> sqlite3.Connection:
     return cx
 
 
-_TABELAS_DA_PESSOA = ("contas", "pedidos")
+_TABELAS_DA_PESSOA = ("contas", "pedidos", "envios")
 
 
 def _apagar_do_marcador(cx, entidade: str, cpf_hash: str) -> int:
@@ -451,6 +477,11 @@ class Contas:
             # sobrar valendo para esta.
             cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
                        "cpf_hash = ?", (entidade, chave))
+            # E O ENVIO QUE ESPERAVA, se era de OUTRO e-mail: quem o fez
+            # não é quem está criando esta conta. (Do mesmo e-mail, fica: é
+            # a mesma caixa de correio, provada de novo agora.)
+            cx.execute("DELETE FROM envios WHERE entidade = ? AND "
+                       "cpf_hash = ? AND email <> ?", (entidade, chave, email))
             cx.execute(
                 "INSERT OR REPLACE INTO contas (entidade, cpf_hash, email, "
                 "senha, verificada, como_verificou, criada_em, serie) "
@@ -510,6 +541,51 @@ class Contas:
             return None
         return Conta(entidade, linha[0], bool(linha[1]), linha[2], linha[3],
                      linha[4])
+
+    # ------------------------------------------------- o envio que espera
+
+    def guardar_envio(self, entidade: str, cpf: str, linha: str,
+                      aguardando, arquivos=()) -> None:
+        """Guarda o formulário de quem ainda não provou ser a pessoa. Um por
+        CPF: mandar de novo troca."""
+        chave = self._cpf(cpf)
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            conta = cx.execute(
+                "SELECT email FROM contas WHERE entidade = ? AND cpf_hash = ?",
+                (entidade, chave)).fetchone()
+            if conta is None:
+                cx.execute("COMMIT")
+                raise Recusa(NAO_CONFERE)
+            cx.execute(
+                "INSERT OR REPLACE INTO envios (entidade, cpf_hash, email, "
+                "linha, aguardando, arquivos, quando) VALUES (?,?,?,?,?,?,?)",
+                (entidade, chave, conta[0], linha,
+                 json.dumps(list(aguardando)),
+                 json.dumps(sorted(arquivos)), self._iso()))
+            cx.execute("COMMIT")
+
+    def envio_a_espera(self, entidade: str, cpf: str) -> Envio | None:
+        return self.envio_pelo_marcador(entidade, self._cpf(cpf))
+
+    def envio_pelo_marcador(self, entidade: str,
+                            cpf_hash: str) -> Envio | None:
+        with self._conectar() as cx:
+            linha = cx.execute(
+                "SELECT email, linha, aguardando, quando, arquivos FROM "
+                "envios WHERE entidade = ? AND cpf_hash = ?",
+                (entidade, cpf_hash)).fetchone()
+        if linha is None:
+            return None
+        return Envio(linha[0], linha[1], json.loads(linha[2]), linha[3],
+                     json.loads(linha[4]))
+
+    def soltar_envio(self, entidade: str, cpf: str) -> bool:
+        with self._conectar() as cx:
+            n = cx.execute("DELETE FROM envios WHERE entidade = ? AND "
+                           "cpf_hash = ?", (entidade, self._cpf(cpf))).rowcount
+            cx.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return bool(n)
 
     def estado_pelo_marcador(self, entidade: str,
                              cpf_hash: str) -> tuple[str, bool] | None:

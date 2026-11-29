@@ -174,32 +174,93 @@ def a_conta_nao_verificada_nao_ve_o_que_o_sindicato_sabe():
           f"papéis: {p.status_code} {p.text}")
 
 
+def _enviar(cliente, token, cpf, corpo=None):
+    return cliente.post("/api/cadastro", data={
+        "token": token, "linha": json.dumps(te.linha(cpf))},
+        files=[("arquivos", ("contribuicao-1.pdf", corpo or te._pdf(te.CONTRIB),
+                             "application/pdf"))])
+
+
+def _guardado(raiz, entidade, cpf):
+    """(protocolo do cadastro que VALE, nomes na pasta, nomes à espera)."""
+    from servidor import cofre, deposito
+    from servidor import entidades as mod
+
+    ent = mod.Cadastro(raiz).resolver(entidade)
+    guarda = cofre.padrao(raiz)
+    return (deposito.ja_cadastrado(ent, raiz, cpf), guarda.nomes(ent, cpf),
+            sorted(guarda.a_espera(ent, cpf)))
+
+
 @teste
-def envia_documento_mas_nao_troca_o_de_quem_ja_enviou():
-    cliente, entidade, _ = sindicato()
+def o_envio_da_conta_nao_verificada_espera_e_nao_vira_cadastro_de_ninguem():
+    """AUDITORIA DE 29/11/2026. Bastava saber o CPF de alguém da base para
+    criar uma conta e mandar o PRIMEIRO cadastro em nome dela — com os
+    documentos que se quisesse. O sindicato o via como dela."""
+    cliente, entidade, raiz = sindicato()
     _, c = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
     token = c.json()["token"]
-    def enviar(t, cpf):
-        return cliente.post("/api/cadastro", data={
-            "token": t, "linha": json.dumps(te.linha(cpf))},
-            files=[("arquivos", ("contribuicao-1.pdf", te._pdf(te.CONTRIB),
-                                 "application/pdf"))])
-    r = enviar(token, SEM_EMAIL)
+    r = _enviar(cliente, token, SEM_EMAIL)
+    checa(r.status_code == 200 and r.json().get("a_espera") is True
+          and not r.json().get("protocolo"),
+          f"envio de conta não verificada: {r.status_code} {r.text[:200]}")
+    checa(_guardado(raiz, entidade, SEM_EMAIL) == ("", [], ["contribuicao-1.pdf"]),
+          f"entrou no cadastro da pessoa: {_guardado(raiz, entidade, SEM_EMAIL)}")
+    # Ela vê o que ELA enviou — e só isso.
+    entrou = cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": SEM_EMAIL, "senha": BOA}).json()["token"]
+    estado = cliente.get("/api/conta/estado", headers=H(entrou)).json()
+    checa(estado.get("verificada") is False
+          and (estado.get("enviado") or {}).get("arquivos") == ["contribuicao-1.pdf"]
+          and (estado.get("enviado") or {}).get("quando"),
+          f"a pessoa não vê o que enviou: {estado}")
+    # Mandar de novo troca o que esperava.
+    r = _enviar(cliente, entrou, SEM_EMAIL)
+    checa(r.status_code == 200 and r.json().get("a_espera") is True,
+          f"segundo envio: {r.status_code} {r.text[:160]}")
+
+    # QUEM JÁ TEM CADASTRO não tem nada trocado por quem só sabe o CPF.
+    r = _enviar(cliente, te._token(cliente, COM_EMAIL, entidade), COM_EMAIL)
     checa(r.status_code == 200 and r.json().get("protocolo"),
-          f"primeiro envio de conta não verificada: {r.status_code} {r.text[:160]}")
-    # Quem JÁ TEM cadastro (aqui, feito pelo caminho do código do sindicato)
-    # não tem os documentos trocados por uma conta que só sabe o CPF.
-    r = cliente.post("/api/cadastro", data={
-        "token": te._token(cliente, COM_EMAIL, entidade),
-        "linha": json.dumps(te.linha(COM_EMAIL))},
-        files=[("arquivos", ("contribuicao-1.pdf", te._pdf(te.CONTRIB),
-                             "application/pdf"))])
-    checa(r.status_code == 200, f"cadastro pelo código: {r.status_code} {r.text[:120]}")
+          f"cadastro pelo código: {r.status_code} {r.text[:120]}")
+    antes = _guardado(raiz, entidade, COM_EMAIL)
     _, c2 = criar(cliente, entidade, COM_EMAIL, "intruso@exemplo.invalid")
-    r = enviar(c2.json()["token"], COM_EMAIL)
-    checa(r.status_code == 403
-          and (r.json().get("detail") or {}).get("codigo") == "conta_nao_verificada",
-          f"conta não verificada trocou documentos de quem já tinha: {r.status_code} {r.text[:160]}")
+    r = _enviar(cliente, c2.json()["token"], COM_EMAIL, te._pdf(["OUTRA COISA"]))
+    checa(r.status_code == 200 and r.json().get("a_espera") is True,
+          f"envio do intruso: {r.status_code} {r.text[:160]}")
+    depois = _guardado(raiz, entidade, COM_EMAIL)
+    checa(depois[:2] == antes[:2] and depois[2] == ["contribuicao-1.pdf"],
+          f"o envio do intruso mexeu no cadastro: {antes} -> {depois}")
+
+    # A DONA cria a conta dela (e-mail do sindicato: nasce verificada). O
+    # que o intruso deixou esperando some — e NÃO vira cadastro dela.
+    _, c3 = criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    checa(c3.json().get("verificada") is True, f"a dona: {c3.text[:120]}")
+    checa(_guardado(raiz, entidade, COM_EMAIL) == (antes[0], antes[1], []),
+          f"o envio do intruso sobreviveu: {_guardado(raiz, entidade, COM_EMAIL)}")
+
+
+@teste
+def o_que_esperava_entra_quando_a_mesma_pessoa_e_verificada():
+    cliente, entidade, raiz = sindicato()
+    _, c = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
+    _enviar(cliente, c.json()["token"], SEM_EMAIL)
+    checa(_guardado(raiz, entidade, SEM_EMAIL)[0] == "", "ainda não é cadastro")
+    # O sindicato passa a ter o e-mail dela; ela refaz a conta com ele.
+    te._confirmar_planilha(cliente, entidade, te._planilha([
+        (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", "com@exemplo.invalid"),
+        (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", "meu@exemplo.invalid"),
+        (GESTOR, "GESTOR FILIADO (CADASTRO DE EXEMPLO)", "gestor@exemplo.org"),
+    ]))
+    _, c2 = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
+    checa(c2 is not None and c2.json().get("verificada") is True,
+          f"não nasceu verificada: {c2 and c2.text[:160]}")
+    protocolo, nomes, espera = _guardado(raiz, entidade, SEM_EMAIL)
+    checa(bool(protocolo) and nomes == ["contribuicao-1.pdf"] and espera == [],
+          f"o que esperava não entrou: {(protocolo, nomes, espera)}")
+    estado = cliente.get("/api/conta/estado",
+                         headers=H(c2.json()["token"])).json()
+    checa(not estado.get("enviado"), f"ainda diz que espera: {estado}")
 
 
 @teste

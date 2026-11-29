@@ -314,14 +314,30 @@ export function Entrada({
 /** O que a conta ainda não verificada vê no lugar das telas que mostram o
  *  que o sindicato sabe sobre a pessoa. Diz o que ela JÁ pode fazer, antes
  *  do que falta. */
-export function ContaNaoVerificada({ onEnviar }: { onEnviar: () => void }) {
+export function ContaNaoVerificada({
+  onEnviar,
+  jaEnviou = 0,
+}: {
+  onEnviar: () => void;
+  /** Quantos arquivos ela mesma já enviou e esperam a verificação. */
+  jaEnviou?: number;
+}) {
   return (
     <Cartao titulo="Falta verificar a sua identidade">
-      <p className="text-[17px] leading-relaxed text-tinta">
-        Sua conta está criada. <strong>Você já pode enviar os seus documentos.</strong>
-      </p>
-      <Botao tipo="principal" onClick={onEnviar}>
-        Enviar meus documentos
+      {jaEnviou > 0 ? (
+        <p className="text-[17px] leading-relaxed text-tinta">
+          <strong>
+            Recebemos {jaEnviou === 1 ? "1 documento seu" : `${jaEnviou} documentos seus`}.
+          </strong>{" "}
+          Eles ficam guardados e entram no seu cadastro quando a sua identidade for verificada.
+        </p>
+      ) : (
+        <p className="text-[17px] leading-relaxed text-tinta">
+          Sua conta está criada. <strong>Você já pode enviar os seus documentos.</strong>
+        </p>
+      )}
+      <Botao tipo={jaEnviou > 0 ? "secundario" : "principal"} onClick={onEnviar}>
+        {jaEnviou > 0 ? "Enviar de novo" : "Enviar meus documentos"}
       </Botao>
       <Aviso tom="neutro">
         Suas ações, seus processos e os valores só aparecem depois da verificação — é o que

@@ -484,6 +484,56 @@ def teste_a_trava_e_uma_so_decisao_para_os_dois_caminhos():
     print("  ok     uma decisão, dois caminhos")
 
 
+def teste_o_log_do_agendador_nao_carrega_cpf_email_nem_processo():
+    """AUDITORIA DE 29/11/2026. A saída das ferramentas diárias ia inteira
+    para o log — e ela traz o CPF e o e-mail de quem ficou sem aviso. Em
+    produção o log sai da máquina, para o serviço de log da hospedagem.
+    O log diz QUANTOS; quem, o operador vê rodando a ferramenta à mão."""
+    import tempfile
+    import types
+
+    from servidor import agenda
+
+    saida = ("  3 pessoa(s) pediram aviso\n  1 ficaram SEM aviso:\n"
+             "    11144477735: tinha novidade e o e-mail no cadastro do "
+             "sindicato não serve ('fulana@exemplo')\n"
+             "    111.444.777-35: SMTP recusou fulana.de.tal@exemplo.com.br\n"
+             "    2024-01-02  0001234-56.2024.8.26.0100  G1  Sentença\n"
+             "    00012345620248260100 de novo\n")
+    erro = "Traceback: destino beltrano+x@exemplo.org recusado (CPF 111.444.777-35)"
+
+    visto = []
+
+    class Guarda(logging.Handler):
+        def emit(self, registro):
+            visto.append(registro.getMessage())
+
+    guarda = Guarda()
+    agenda.log.addHandler(guarda)
+    nivel = agenda.log.level
+    agenda.log.setLevel(logging.INFO)
+    de_verdade = agenda.subprocess.run
+    agenda.subprocess.run = lambda *a, **k: types.SimpleNamespace(
+        stdout=saida, stderr=erro, returncode=0)
+    try:
+        with tempfile.TemporaryDirectory() as raiz:
+            cfg = _cfg(Path(raiz), modo_ensaio=True, regiao="")
+            agenda.tarefas_padrao(cfg)["avisar"]("sind-exemplo")
+    finally:
+        agenda.subprocess.run = de_verdade
+        agenda.log.removeHandler(guarda)
+        agenda.log.setLevel(nivel)
+
+    tudo = "\n".join(visto)
+    checa("pediram aviso" in tudo and "ficaram SEM aviso" in tudo,
+          "a contagem tem de continuar no log")
+    for proibido in ("11144477735", "111.444.777-35", "fulana@exemplo",
+                     "fulana.de.tal@exemplo.com.br", "beltrano+x@exemplo.org",
+                     "0001234-56.2024.8.26.0100", "00012345620248260100"):
+        checa(proibido not in tudo, f"o log carregou {proibido!r}")
+    print("  ok     o log diz quantos, nunca quem")
+
+
 TESTES = [
     teste_o_atraso_se_mede_pelo_relogio_do_banco,
     teste_o_agendador_sobe_e_desce_com_o_servidor,
@@ -501,6 +551,7 @@ TESTES = [
     teste_a_ordem_e_coletar_depois_avisar,
     teste_o_laco_recusa_a_entidade_que_o_http_recusa,
     teste_a_trava_e_uma_so_decisao_para_os_dois_caminhos,
+    teste_o_log_do_agendador_nao_carrega_cpf_email_nem_processo,
 ]
 
 
