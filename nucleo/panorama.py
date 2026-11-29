@@ -344,9 +344,22 @@ def montar(
     categorias que a entidade contratou — `entendimentos.VAZIO` quando ela
     não declarou nenhuma, e aí não há ação a cruzar, que é o certo.
     """
-    pessoas = por_pessoa(registros, catalogo, lidos_por_cpf, rol_por_cpf,
-                         fichas_por_cpf)
+    return resumir(
+        por_pessoa(registros, catalogo, lidos_por_cpf, rol_por_cpf,
+                   fichas_por_cpf),
+        catalogo, exemplos, leu_documentos=lidos_por_cpf is not None)
 
+
+def resumir(pessoas: list[Avaliada], catalogo: ent.Catalogo,
+            exemplos: int = EXEMPLOS_PADRAO, *,
+            leu_documentos: bool) -> Panorama:
+    """O panorama, de uma base JÁ AVALIADA.
+
+    Separado de `montar` em 29/11/2026: o servidor avaliava a base inteira
+    uma vez para o panorama e outra para a lista nome por nome — 40 mil
+    pessoas, duas vezes, para dizer a mesma coisa. Quem já tem as pessoas
+    avaliadas resume daqui; `montar` continua sendo avaliar e resumir.
+    """
     contagem: dict[str, list[int]] = {a.id: [0, 0, 0] for a in catalogo.acoes}
     meses: dict[str, int] = {a.id: 0 for a in catalogo.acoes}
     rotulos: dict[str, str] = {a.id: a.rotulo for a in catalogo.acoes}
@@ -408,5 +421,5 @@ def montar(
         ),
         gargalos=tuple(gargalos),
         aptos=aptos,
-        leu_documentos=lidos_por_cpf is not None,
+        leu_documentos=leu_documentos,
     )

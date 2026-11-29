@@ -35,6 +35,7 @@ import logging
 import datetime as dt
 import pathlib
 import re
+import threading
 import time
 from typing import Annotated
 
@@ -74,6 +75,7 @@ from . import (
     identidade,
     ingestao,
     remetente,
+    retrato,
     rol,
     fichas,
     substituidos,
@@ -432,6 +434,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         emissoes_por_cpf_hora=cfg.emissoes_por_cpf_hora,
         emissoes_por_origem_hora=cfg.emissoes_por_origem_hora,
     )
+    #: id(rol lido) -> (o rol, {marcador: cpf}). Ver `_cpf_da_sessao`.
+    marcadores_do_rol: dict[int, tuple] = {}
+    trava_dos_marcadores = threading.Lock()
+    # O que custa caro calcular sobre a base inteira. Ver `retrato.py`.
+    retratos = retrato.Retratos()
     # AS CONTAS DOS FILIADOS (CPF + senha). Ver `contas.py`.
     contas = contas_.Contas(cfg.raiz, cfg.segredo)
     # VIGIADO: todo envio deste processo passa por aqui, e o resultado fica
@@ -526,6 +533,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     app.state.cadastro = cadastro
     app.state.portao = portao
     app.state.contas = contas
+    app.state.retratos = retratos
     app.state.despacho = despacho
 
     if cfg.origens:
@@ -1507,6 +1515,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         guardou o CPF em claro, e não há razão para esta rota pedi-lo de
         volta. Quem abriu a sessão já provou quem é, no portão.
         """
+        # QUEM ESTÁ NO ROL (quase todo mundo): acha-se o CPF pelo marcador e
+        # leem-se só as linhas dele. Varrer o diário inteiro calculando um
+        # marcador por linha custava meio segundo por tela com 40 mil.
+        dele = _cpf_da_sessao(ent, sessao)
+        if dele:
+            return deposito.linhas_de(ent.pasta(cfg.raiz), dele)
         achadas: list[dict] = []
         for registro in deposito.ler_diario(ent.pasta(cfg.raiz)):
             linha = registro.get("linha")
@@ -1537,9 +1551,20 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 lista = carregar(ent.pasta(cfg.raiz))
             except (rol.RolAusente, ValueError):
                 continue
-            for cpf in lista.por_cpf:
-                if portao.marcar_cpf(cpf) == sessao.cpf_hash:
-                    return conta.so_digitos(cpf)
+            # OS MARCADORES DESTE ROL, calculados uma vez por arquivo lido:
+            # eram 40 mil HMACs a cada tela. `rol.carregar` devolve o MESMO
+            # objeto enquanto o arquivo não muda, e é ele a chave.
+            with trava_dos_marcadores:
+                guardado = marcadores_do_rol.get(id(lista))
+                if guardado is None or guardado[0] is not lista:
+                    guardado = (lista, {portao.marcar_cpf(c): c
+                                        for c in lista.por_cpf})
+                    marcadores_do_rol[id(lista)] = guardado
+                    while len(marcadores_do_rol) > 8:
+                        marcadores_do_rol.pop(next(iter(marcadores_do_rol)))
+            achado = guardado[1].get(sessao.cpf_hash)
+            if achado:
+                return conta.so_digitos(achado)
         return ""
 
     @app.get("/api/meus-processos")
@@ -2058,27 +2083,17 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # A BASE INTEIRA quando há banco: a planilha do sindicato mais os
         # cadastros. `cadastros()` continua existindo e continua sendo só o
         # cadastro — é ele que o teste de concordância compara com o diário.
-        registros = (
-            banco.base(cfg.banco_url, ent.apelido) if cfg.tem_banco
-            else deposito.ler_diario(ent.pasta(cfg.raiz))
-        )
         # OS DOCUMENTOS JÁ LIDOS ENTRAM. Os achados são gravados na chegada
         # do cadastro justamente para o painel poder olhar a base inteira —
         # e o painel continuou sem olhar, cobrando do sindicato "a leitura
         # da sentença já entregue" de sentença já lida. Sem banco não há
         # achado gravado: o panorama sai sem documento, e DIZ isso.
-        lidos = (
-            banco.fatos_lidos_da_entidade(cfg.banco_url, ent.apelido)
-            if cfg.tem_banco else None
-        )
-        visao = panorama.montar(
-            registros, catalogo, lidos_por_cpf=lidos,
-            rol_por_cpf=substituidos.por_cpf(ent.pasta(cfg.raiz)),
-            fichas_por_cpf=fichas.por_cpf(ent.pasta(cfg.raiz)))
+        da_base = _retrato_da_base(ent)
+        visao = da_base["panorama"]
         return {
             "entidade": ent.apelido,
             "nome": ent.nome,
-            "mudancas": _o_que_mudou(ent, catalogo, registros),
+            "mudancas": da_base["mudancas"],
             "aguardando_leitura": _aguardando_leitura(ent),
             "manchete": visao.manchete(),
             "pessoas": visao.pessoas,
@@ -3020,11 +3035,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                  quem_hash=_sessao_de(pedido).cpf_hash)
         pasta = ent.pasta(cfg.raiz)
         com_caso = {(c.cpf, c.acao) for c in escritorios.todos(pasta)}
-        base = _base_avaliada(ent)
+        encaminhaveis = _retrato_da_base(ent)["a_encaminhar"]
         acoes = []
         for ident, rotulo in _rotulos_das_acoes(ent).items():
             responsavel = escritorios.responsavel_por(pasta, ident)
-            participam = _a_encaminhar(base, ident)
+            participam = encaminhaveis.get(ident, [])
             acoes.append({
                 "acao": ident, "rotulo": rotulo,
                 "escritorio": responsavel.id if responsavel else None,
@@ -3147,7 +3162,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         sessao = _sessao_de(pedido)
         alvo = _acao_do_catalogo(ent, str(corpo.get("acao") or "").strip())
         _auditar(ent, "encaminhar_ao_escritorio", quem_hash=sessao.cpf_hash)
-        participam = set(_a_encaminhar(_base_avaliada(ent), alvo.id))
+        participam = set(
+            _retrato_da_base(ent)["a_encaminhar"].get(alvo.id, []))
         try:
             plano = escritorios.encaminhar(
                 ent.pasta(cfg.raiz), participam, acao=alvo.id,
@@ -3242,11 +3258,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         todos_os_casos = escritorios.todos(pasta)
         nomes: dict[str, str] = {}
         if todos_os_casos:
-            registros = (banco.base(cfg.banco_url, ent.apelido)
-                         if cfg.tem_banco else deposito.ler_diario(pasta))
-            nomes = {cpf: str(envio["linha"].get("nome_completo") or "")
-                     for cpf, envio in
-                     panorama.ultimo_envio_por_cpf(registros).items()}
+            nomes = _retrato_da_base(ent)["nomes"]
         rotulos = _rotulos_das_acoes(ent)
         dos = {e.id: e.nome for e in escritorios.cadastrados(pasta)}
         saida = []
@@ -3280,8 +3292,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         casos = escritorios.casos_de(pasta, dele.id)
         linhas: dict[str, dict] = {}
         if casos:
-            registros = (banco.base(cfg.banco_url, ent.apelido)
-                         if cfg.tem_banco else deposito.ler_diario(pasta))
+            with um_pesado:
+                registros, _ = _base_e_lidos(ent)
             linhas = {cpf: envio["linha"] for cpf, envio in
                       panorama.ultimo_envio_por_cpf(registros).items()}
         rotulos = _rotulos_das_acoes(ent)
@@ -3368,9 +3380,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     def _teses_da_entidade(ent: entidades.Entidade) -> dict:
         """As teses deste sindicato, com o alcance na base dele. A conta é
         de `servidor/vigia.py`, a mesma do e-mail da manhã."""
-        return vigia.da_entidade(
-            ent, cfg.raiz, banco_url=cfg.banco_url if cfg.tem_banco else "",
-            ambiente=cfg.ambiente_do_catalogo)
+        # CÓPIA RASA na saída: quem recebe acrescenta chaves, e o guardado
+        # é o mesmo para todos.
+        return dict(_retrato_da_base(ent)["teses"])
 
     @app.get("/api/entidade/{apelido}/teses")
     def ver_teses(apelido: str, pedido: Request) -> dict:
@@ -3536,21 +3548,136 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
     # --------------------------------------------- nome por nome
 
-    def _base_avaliada(ent: entidades.Entidade) -> list:
-        """Cada pessoa da base, avaliada — pelo MESMO laço do panorama."""
+    # ------------------------------------------------ o retrato da base
+    #
+    # O QUE CUSTA CARO (buscar a base inteira, avaliar todo mundo) é
+    # guardado enquanto o CARIMBO da base for o mesmo — ver `retrato.py`.
+    # SEM BANCO NÃO HÁ CARIMBO, e nada é guardado: o diário é lido a cada
+    # pedido, como sempre foi.
+
+    def _carimbo(ent: entidades.Entidade) -> str:
+        """Tudo de que as telas da base dependem, resumido: o banco, os
+        arquivos do sindicato que entram na avaliação, a leitura dos
+        tribunais, o catálogo e o dia."""
+        pasta = ent.pasta(cfg.raiz)
+        partes = [banco.carimbo(cfg.banco_url, ent.apelido)]
+        arquivos = [pasta / substituidos.ARQUIVO, pasta / fichas.ARQUIVO,
+                    pasta / conferencia.ARQUIVO]
+        arquivos += sorted((cfg.raiz / "tribunais").glob("*.json"))
+        for caminho in arquivos:
+            try:
+                e = caminho.stat()
+                partes.append(f"{caminho.name}:{e.st_size}:{e.st_mtime_ns}")
+            except OSError:
+                partes.append(f"{caminho.name}:-")
         catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo
-        )
-        if cfg.tem_banco:
-            registros = banco.base(cfg.banco_url, ent.apelido)
-            lidos = banco.fatos_lidos_da_entidade(cfg.banco_url, ent.apelido)
-        else:
-            registros = deposito.ler_diario(ent.pasta(cfg.raiz))
-            lidos = None
+            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        partes += [catalogo.assinatura, catalogo.digest,
+                   dt.datetime.now(dt.UTC).date().isoformat()]
+        return "|".join(partes)
+
+    #: UM CÁLCULO PESADO POR VEZ, no servidor inteiro. Buscar e avaliar 40
+    #: mil pessoas ocupa centenas de MB enquanto dura; dois ao mesmo tempo
+    #: numa máquina de 1 GB é o processo morto pelo sistema.
+    um_pesado = threading.Lock()
+
+    def _base_e_lidos(ent: entidades.Entidade) -> tuple[list, dict | None]:
+        """(a base inteira, os documentos já lidos). NÃO FICA GUARDADA: são
+        centenas de MB num sindicato grande. Quem precisa dela inteira
+        calcula o que quer e a solta."""
+        if not cfg.tem_banco:
+            return deposito.ler_diario(ent.pasta(cfg.raiz)), None
+        return (banco.base(cfg.banco_url, ent.apelido),
+                banco.fatos_lidos_da_entidade(cfg.banco_url, ent.apelido))
+
+    def _avaliar(ent: entidades.Entidade, registros, lidos) -> list:
+        catalogo = entendimentos.do_ambiente(
+            tuple(ent.categorias), cfg.ambiente_do_catalogo)
         return panorama.por_pessoa(
             registros, catalogo, lidos,
             substituidos.por_cpf(ent.pasta(cfg.raiz)),
             fichas.por_cpf(ent.pasta(cfg.raiz)))
+
+    def _base_avaliada(ent: entidades.Entidade) -> list:
+        """Cada pessoa da base, avaliada — pelo MESMO laço do panorama. Só
+        a exportação chama isto direto; as telas leem `_retrato_da_base`."""
+        with um_pesado:
+            return _avaliar(ent, *_base_e_lidos(ent))
+
+    def _linha_da_pessoa(a) -> dict:
+        return {
+            "nome": a.nome,
+            "cpf": _cpf_mascarado(a.cpf),
+            "cadastrou": a.cadastrou,
+            "pode": a.pode,
+            "depende_de": list(a.depende_de),
+            "acoes": [
+                {"id": p.acao, "estado": p.estado}
+                for p in a.participacoes
+            ],
+            "oportunidades": [
+                {
+                    "trilha": o.trilha,
+                    "referencia": o.referencia,
+                    "rotulo": o.rotulo,
+                    "veredicto": o.veredicto,
+                    "falta": [{"quem": f.quem, "o_que": f.o_que}
+                              for f in o.falta],
+                }
+                for o in a.oportunidades
+            ],
+        }
+
+    def _retrato_da_base(ent: entidades.Entidade) -> dict:
+        """TUDO O QUE AS TELAS DO SINDICATO TIRAM DA BASE INTEIRA, de UMA
+        busca e UMA avaliação — e guardado enquanto o carimbo for o mesmo.
+
+        Medido com 40 mil pessoas (29/11/2026): o painel abria quatro telas,
+        cada uma buscava a base e avaliava todo mundo de novo. Agora é uma
+        passada só, e o que fica guardado é o RESULTADO, pequeno: as
+        contagens, as linhas da lista já em texto, quem pode ser encaminhado
+        por ação, os nomes. As 40 mil pessoas avaliadas são soltas no fim —
+        guardá-las custava mais memória do que a máquina tem.
+        """
+        def calcular() -> dict:
+            with um_pesado:
+                catalogo = entendimentos.do_ambiente(
+                    tuple(ent.categorias), cfg.ambiente_do_catalogo)
+                registros, lidos = _base_e_lidos(ent)
+                # A ORDEM É PELA MEMÓRIA. Medido: a base inteira ocupa perto
+                # de 400 MB e as pessoas avaliadas outros 330. Primeiro o que
+                # só precisa da base (teses, mudanças); depois avalia-se; e a
+                # base é SOLTA antes de as linhas virarem texto — os dois
+                # juntos com o texto passavam de 1 GB.
+                saida = {
+                    "teses": vigia.da_entidade(
+                        ent, cfg.raiz,
+                        banco_url=cfg.banco_url if cfg.tem_banco else "",
+                        ambiente=cfg.ambiente_do_catalogo,
+                        base=(registros, lidos)),
+                    "mudancas": _o_que_mudou(ent, catalogo, registros),
+                }
+                pessoas = _avaliar(ent, registros, lidos)
+                leu = lidos is not None
+                del registros, lidos
+                saida["panorama"] = panorama.resumir(
+                    pessoas, catalogo, leu_documentos=leu)
+                saida["a_encaminhar"] = {
+                    acao.id: _a_encaminhar(pessoas, acao.id)
+                    for acao in catalogo.acoes}
+                saida["nomes"] = {a.cpf: a.nome for a in pessoas}
+                # JÁ EM TEXTO, e pessoa por pessoa: 40 mil dicionários
+                # guardados pesam dez vezes o texto que viram, e montar a
+                # lista inteira antes de converter dobrava o pico.
+                saida["pessoas_json"] = "[" + ",".join(
+                    json.dumps(_linha_da_pessoa(a), ensure_ascii=False,
+                               separators=(",", ":"))
+                    for a in pessoas) + "]"
+                return saida
+        if not cfg.tem_banco:
+            # SEM BANCO NÃO HÁ CARIMBO, e nada é guardado.
+            return calcular()
+        return retratos.de(ent.apelido, "base", _carimbo(ent), calcular)
 
     def _cpf_mascarado(cpf: str) -> str:
         """`***.444.777-**`: dá para o gestor distinguir dois homônimos, e
@@ -3560,7 +3687,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         return f"***.{d[3:6]}.{d[6:9]}-**" if len(d) == 11 else ""
 
     @app.get("/api/entidade/{apelido}/pessoas")
-    def ver_pessoas(apelido: str, pedido: Request) -> dict:
+    def ver_pessoas(apelido: str, pedido: Request) -> Response:
         """A base, NOME POR NOME: o que cada pessoa pode fazer, o que falta
         e de quem depende.
 
@@ -3571,34 +3698,15 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """
         ent = _gestor_de(apelido, pedido)
         _auditar(ent, "pessoas", quem_hash=_sessao_de(pedido).cpf_hash)
-        return {
-            "entidade": ent.apelido,
-            "pessoas": [
-                {
-                    "nome": a.nome,
-                    "cpf": _cpf_mascarado(a.cpf),
-                    "cadastrou": a.cadastrou,
-                    "pode": a.pode,
-                    "depende_de": list(a.depende_de),
-                    "acoes": [
-                        {"id": p.acao, "estado": p.estado}
-                        for p in a.participacoes
-                    ],
-                    "oportunidades": [
-                        {
-                            "trilha": o.trilha,
-                            "referencia": o.referencia,
-                            "rotulo": o.rotulo,
-                            "veredicto": o.veredicto,
-                            "falta": [{"quem": f.quem, "o_que": f.o_que}
-                                      for f in o.falta],
-                        }
-                        for o in a.oportunidades
-                    ],
-                }
-                for a in _base_avaliada(ent)
-            ],
-        }
+        # MONTADA À MÃO, com as linhas que já estão em texto: é uma resposta
+        # de dezenas de MB num sindicato grande, e convertê-la de novo a
+        # cada pedido custava mais de um segundo.
+        return Response(
+            content=('{"entidade":' + json.dumps(ent.apelido)
+                     + ',"pessoas":' + _retrato_da_base(ent)["pessoas_json"]
+                     + "}").encode("utf-8"),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"})
 
     def _contatos(ent: entidades.Entidade) -> dict[str, tuple]:
         """Por CPF: (e-mail e telefone da planilha do sindicato, e-mail e

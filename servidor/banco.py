@@ -632,6 +632,28 @@ def base(url: str, entidade: str) -> list[dict]:
     ]
 
 
+def carimbo(url: str, entidade: str) -> str:
+    """Um resumo BARATO de tudo que a base desta entidade tem agora — muda
+    sempre que entra, sai ou muda algo de que as telas dependem.
+
+    `pessoa_afirmacao` só recebe linha nova (planilha, cadastro, reenvio) ou
+    perde linha (apagamento): contagem e maior `id` pegam os dois. Documento,
+    achado e pedido de apagamento entram pela contagem; a leitura humana
+    troca achados sem mudar a contagem, e por isso o tamanho do que foi
+    achado entra junto. É UMA consulta, de contagem.
+    """
+    with sessao(url, entidade) as cur:
+        cur.execute(
+            "SELECT (SELECT count(*) FROM pessoa_afirmacao), "
+            "(SELECT coalesce(max(id), 0) FROM pessoa_afirmacao), "
+            "(SELECT count(*) FROM documento), "
+            "(SELECT count(*) FROM achado), "
+            "(SELECT coalesce(sum(length(valor) + length(trecho)), 0) "
+            " FROM achado), "
+            "(SELECT count(*) FROM tombstone)")
+        return ":".join(str(x) for x in cur.fetchone())
+
+
 def _consolidar(filas, linhas: dict, fontes: dict) -> None:
     """A REGRA DE PRECEDÊNCIA, num lugar só.
 

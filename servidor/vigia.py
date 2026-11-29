@@ -27,14 +27,19 @@ AVISADAS = "teses_avisadas.json"
 
 def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
                 ambiente: dict | None = None,
-                hoje: str | None = None) -> dict:
+                hoje: str | None = None, base=None) -> dict:
     """`{"teses": [...], "novidades": [...]}` deste sindicato. Só contagens.
 
     O ALCANCE É SIMULAÇÃO: quantos poderiam SE a tese fosse conferida.
+
+    `base` é `(registros, lidos)` de quem JÁ buscou a base inteira e não
+    quer que ela seja buscada de novo.
     """
     catalogo = entendimentos.do_ambiente(tuple(ent.categorias), ambiente)
     pasta = ent.pasta(raiz)
-    if banco_url:
+    if base is not None:
+        registros, lidos = base
+    elif banco_url:
         registros = banco.base(banco_url, ent.apelido)
         lidos = banco.fatos_lidos_da_entidade(banco_url, ent.apelido)
     else:

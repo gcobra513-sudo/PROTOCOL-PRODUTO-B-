@@ -385,6 +385,16 @@ def uma_rodada(cfg, tarefas) -> None:
                         log.exception("não deu para registrar a recusa de %s",
                                       ent.apelido)
             continue
+        # O MANIFESTO NÃO DORME ATRASADO. Na base grande ele deixa de ser
+        # refeito a cada envio (`deposito._manifesto_depois_do_envio`); aqui
+        # ele é posto em dia. Sem marca de atraso, não custa nada.
+        try:
+            from . import deposito
+
+            deposito.manifesto_em_dia(ent, cfg.raiz)
+        except Exception:  # noqa: BLE001
+            log.exception("não deu para pôr o manifesto de %s em dia",
+                          ent.apelido)
         pendentes = {
             nome: f for nome, f in tarefas.items()
             if _vencida(cfg.banco_url, ent.apelido, nome)
