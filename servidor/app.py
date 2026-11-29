@@ -3644,27 +3644,36 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 catalogo = entendimentos.do_ambiente(
                     tuple(ent.categorias), cfg.ambiente_do_catalogo)
                 registros, lidos = _base_e_lidos(ent)
-                pessoas = _avaliar(ent, registros, lidos)
-                return {
-                    "panorama": panorama.resumir(
-                        pessoas, catalogo, leu_documentos=lidos is not None),
-                    "mudancas": _o_que_mudou(ent, catalogo, registros),
-                    # JÁ EM TEXTO: 40 mil dicionários guardados pesam dez
-                    # vezes o texto que viram, e seriam convertidos de novo
-                    # a cada pedido.
-                    "pessoas_json": json.dumps(
-                        [_linha_da_pessoa(a) for a in pessoas],
-                        ensure_ascii=False, separators=(",", ":")),
-                    "a_encaminhar": {
-                        acao.id: _a_encaminhar(pessoas, acao.id)
-                        for acao in catalogo.acoes},
-                    "nomes": {a.cpf: a.nome for a in pessoas},
+                # A ORDEM É PELA MEMÓRIA. Medido: a base inteira ocupa perto
+                # de 400 MB e as pessoas avaliadas outros 330. Primeiro o que
+                # só precisa da base (teses, mudanças); depois avalia-se; e a
+                # base é SOLTA antes de as linhas virarem texto — os dois
+                # juntos com o texto passavam de 1 GB.
+                saida = {
                     "teses": vigia.da_entidade(
                         ent, cfg.raiz,
                         banco_url=cfg.banco_url if cfg.tem_banco else "",
                         ambiente=cfg.ambiente_do_catalogo,
                         base=(registros, lidos)),
+                    "mudancas": _o_que_mudou(ent, catalogo, registros),
                 }
+                pessoas = _avaliar(ent, registros, lidos)
+                leu = lidos is not None
+                del registros, lidos
+                saida["panorama"] = panorama.resumir(
+                    pessoas, catalogo, leu_documentos=leu)
+                saida["a_encaminhar"] = {
+                    acao.id: _a_encaminhar(pessoas, acao.id)
+                    for acao in catalogo.acoes}
+                saida["nomes"] = {a.cpf: a.nome for a in pessoas}
+                # JÁ EM TEXTO, e pessoa por pessoa: 40 mil dicionários
+                # guardados pesam dez vezes o texto que viram, e montar a
+                # lista inteira antes de converter dobrava o pico.
+                saida["pessoas_json"] = "[" + ",".join(
+                    json.dumps(_linha_da_pessoa(a), ensure_ascii=False,
+                               separators=(",", ":"))
+                    for a in pessoas) + "]"
+                return saida
         if not cfg.tem_banco:
             # SEM BANCO NÃO HÁ CARIMBO, e nada é guardado.
             return calcular()
