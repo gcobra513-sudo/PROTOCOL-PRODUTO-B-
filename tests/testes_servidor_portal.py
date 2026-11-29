@@ -217,6 +217,7 @@ class Cenario:
         limite_de_emissoes: int = 0,
         limite_por_origem: int = 0,
         proxies: tuple[str, ...] = (),
+        cabecalho_do_cliente: str = "",
         origens: tuple[str, ...] = (),
         categorias: tuple[str, ...] = ("auditor-fiscal-receita-federal",),
     ) -> None:
@@ -241,6 +242,8 @@ class Cenario:
         }
         if proxies:
             ambiente["PROTOCOL_PROXIES_CONFIAVEIS"] = ",".join(proxies)
+        if cabecalho_do_cliente:
+            ambiente["PROTOCOL_CABECALHO_DO_CLIENTE"] = cabecalho_do_cliente
         if origens:
             ambiente["PROTOCOL_ORIGENS"] = ",".join(origens)
         self.cfg = carregar(ambiente)
@@ -461,6 +464,56 @@ def teste_atras_de_proxy_declarado_o_cabecalho_volta_a_valer():
     # `9.9.9.9` como primeiro valor. Se fosse ele a chave, o segundo cliente
     # já teria chegado recusado no primeiro pedido.
     print("  ok     atrás de proxy declarado, vale o último valor")
+
+
+def teste_na_hospedagem_que_poe_o_cliente_num_cabecalho_proprio():
+    """NO FLY, O ÚLTIMO VALOR DE `X-Forwarded-For` É O ENDEREÇO DO PRÓPRIO
+    FLY, e não o do cliente (documentação dele, lida em 29/11/2026). Com a
+    regra do "último valor", o Brasil inteiro viraria UMA origem, e o portão
+    fecharia para todos depois de vinte pedidos numa hora.
+
+    Lá o proxy escreve o cliente em `Fly-Client-IP`, por cima do que vier.
+    Quando a configuração declara esse cabeçalho, é ele que conta — e o
+    `X-Forwarded-For`, que o cliente pode girar, não conta nada.
+    """
+    c = Cenario(limite_por_origem=3, cabecalho_do_cliente="Fly-Client-IP")
+    for cliente_real in ("198.51.100.7", "198.51.100.8"):
+        vistos = []
+        for i in range(4):
+            r = c.cliente.post(
+                "/api/acesso/codigo",
+                json={"entidade": "demo-teste", "cpf": CPF},
+                headers={"Fly-Client-IP": cliente_real,
+                         # o mesmo "último valor" para todos, como no Fly;
+                         # e um primeiro valor que o cliente gira.
+                         "X-Forwarded-For": f"203.0.113.{i}, 66.241.124.9"},
+            )
+            vistos.append(r.status_code)
+        checa(vistos == [202, 202, 202, 429],
+              f"com Fly-Client-IP declarado, {cliente_real} devia ter a sua "
+              f"cota e só ela: {vistos}")
+    # SEM O CABEÇALHO, cai no endereço do socket — nunca em "todo mundo passa".
+    vistos = [c.cliente.post("/api/acesso/codigo",
+                             json={"entidade": "demo-teste", "cpf": CPF}).status_code
+              for _ in range(4)]
+    checa(vistos == [202, 202, 202, 429], f"sem o cabeçalho: {vistos}")
+    # E SEM DECLARAR, o cabeçalho não vale nada: quem pede não escolhe a chave.
+    c2 = Cenario(limite_por_origem=3)
+    vistos = [c2.cliente.post("/api/acesso/codigo",
+                              json={"entidade": "demo-teste", "cpf": CPF},
+                              headers={"Fly-Client-IP": f"198.51.100.{i}"}).status_code
+              for i in range(4)]
+    checa(vistos == [202, 202, 202, 429],
+          f"Fly-Client-IP sem declaração furou o limite: {vistos}")
+    # Nome de cabeçalho torto não sobe.
+    from servidor import config
+    try:
+        config.carregar({"PROTOCOL_MODO_ENSAIO": "1", "PROTOCOL_RAIZ": "x",
+                         "PROTOCOL_CABECALHO_DO_CLIENTE": "X Forwarded\nFor"})
+        checa(False, "aceitou nome de cabeçalho inválido")
+    except config.ConfiguracaoInvalida:
+        pass
+    print("  ok     cabeçalho próprio da hospedagem, só quando declarado")
 
 
 def teste_cadastro_exige_sessao():
@@ -788,6 +841,7 @@ TESTES = [
     teste_limite_de_emissoes,
     teste_o_limite_por_origem_nao_e_escolhido_por_quem_pede,
     teste_atras_de_proxy_declarado_o_cabecalho_volta_a_valer,
+    teste_na_hospedagem_que_poe_o_cliente_num_cabecalho_proprio,
     teste_cadastro_exige_sessao,
     teste_cpf_do_formulario_tem_que_bater_com_a_sessao,
     teste_arquivos_recusados,

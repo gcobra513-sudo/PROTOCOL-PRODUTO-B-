@@ -288,6 +288,16 @@ def _origem(pedido: Request, cfg: Config) -> str:
     é o lugar de consertar isso — não no cabeçalho.
     """
     peer = pedido.client.host if pedido.client else ""
+    # A HOSPEDAGEM QUE ESCREVE O CLIENTE NUM CABEÇALHO PRÓPRIO. No Fly o
+    # último valor de `X-Forwarded-For` é o endereço do próprio Fly — a
+    # regra de baixo poria o país inteiro numa origem só. Lá o proxy
+    # sobrescreve `Fly-Client-IP`, e o servidor só é alcançável por ele. Só
+    # vale quando DECLARADO na configuração: sem isso, é cabeçalho de pedido
+    # como outro qualquer, e quem pede escolheria a chave.
+    if cfg.cabecalho_do_cliente:
+        declarado = pedido.headers.get(cfg.cabecalho_do_cliente, "").strip()
+        # Sem o cabeçalho, cai no endereço do socket — nunca em "passa".
+        return declarado or peer or "desconhecido"
     if peer and peer in cfg.proxies_confiaveis:
         encaminhado = pedido.headers.get("x-forwarded-for", "")
         if encaminhado:
