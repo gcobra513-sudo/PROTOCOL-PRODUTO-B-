@@ -614,8 +614,10 @@ def teste_reavaliar_e_tarefa_do_agendador():
     # a quem opera, e uma falha de correio nossa não pode atrasar o que é
     # do filiado. `reavaliar` continua depois de `coletar` e `avisar`.
     checa(list(agenda.TAREFAS)
+          # `tribunais` (29/11/2026) vem ANTES de `teses`: o aviso da manhã
+          # precisa da leitura do dia.
           == ["coletar", "avisar", "reavaliar", "pedidos", "parados",
-              "teses"],
+              "tribunais", "teses"],
           f"a ordem ou o conjunto está diferente: {agenda.TAREFAS}")
 
     cfg = config.carregar({

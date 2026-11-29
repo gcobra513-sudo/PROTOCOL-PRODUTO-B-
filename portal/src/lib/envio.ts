@@ -623,6 +623,23 @@ export interface Tese {
   poderiam: number;
   dependem: number;
   fora: number;
+  /** O que o TRIBUNAL publica sobre este tema hoje, lido do arquivo oficial
+   *  dele. Vem ao lado do catálogo, sem alterá-lo. Ausente quando não há
+   *  leitura desse tribunal. */
+  no_tribunal?: NoTribunal;
+}
+
+export interface NoTribunal {
+  /** A palavra do tribunal ("Mérito Julgado", "Em Julgamento"…). */
+  situacao: string;
+  decidido: boolean;
+  julgado_em: string;
+  afetado_em: string;
+  lido_em: string;
+  fonte: string;
+  /** O catálogo e o tribunal não dizem a mesma coisa. */
+  diverge: boolean;
+  frase: string;
 }
 
 /** O que um tribunal julgou ou afetou nos últimos trinta dias, em frase. */
@@ -634,6 +651,8 @@ export interface NovidadeNosTribunais {
   frase: string;
   entidade?: string;
   sindicato?: string;
+  /** Veio da leitura do tribunal, e o catálogo ainda não a registra. */
+  do_tribunal?: boolean;
 }
 
 /** Um sindicato que contratou o escritório, como ele o vê na visão única. */

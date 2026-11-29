@@ -299,6 +299,14 @@ def mais_recente(leituras: list[list[TemaLido]]) -> list[TemaLido]:
 # ------------------------------------------------------------ a guarda
 
 
+#: Os tribunais de que há fonte que um programa possa ler.
+COM_FONTE = frozenset({"STJ"})
+
+
+def tem_fonte(tribunal: str) -> bool:
+    return tribunal in COM_FONTE
+
+
 def _arquivo(raiz: pathlib.Path, tribunal: str) -> pathlib.Path:
     # O nome do tribunal vira nome de arquivo: só maiúsculas.
     if not isinstance(tribunal, str) or not _TRIBUNAL.match(tribunal):
@@ -319,6 +327,30 @@ def guardar(raiz: pathlib.Path, tribunal: str, temas: list[TemaLido], *,
     parcial = destino.with_suffix(".parcial")
     parcial.write_text(corpo, encoding="utf-8")
     os.replace(parcial, destino)
+
+
+#: De quantas em quantas horas vale a pena bater de novo na porta do
+#: tribunal. O arquivo é atualizado por ele em dias, não em minutos.
+HORAS_ENTRE_LEITURAS = 20
+
+
+def precisa_ler(raiz: pathlib.Path, tribunal: str, *, agora: str) -> bool:
+    """Já passou tempo bastante desde a última leitura guardada?
+
+    O agendador chama a leitura uma vez POR SINDICATO, e ela é uma só para
+    todos: sem isto, cem sindicatos seriam cem downloads por dia.
+    """
+    import datetime as dt
+
+    guardada = carregar(raiz, tribunal)
+    if guardada is None:
+        return True
+    try:
+        passou = (dt.datetime.fromisoformat(agora)
+                  - dt.datetime.fromisoformat(guardada.lido_em))
+    except ValueError:
+        return True
+    return passou >= dt.timedelta(hours=HORAS_ENTRE_LEITURAS)
 
 
 def carregar(raiz: pathlib.Path, tribunal: str) -> Leitura | None:

@@ -270,6 +270,88 @@ def entre_dois_arquivos_vale_o_mais_recente():
     checa(tribunais.mais_recente([velho]) is velho, "um só")
 
 
+def _sindicato_do_fisco():
+    from servidor.entidades import Entidade
+    return Entidade(apelido="sind-fisco", nome="Sindicato do Fisco", ativa=True,
+                    criada_em="2026-01-01",
+                    categorias=("auditor-fiscal-receita-federal",))
+
+
+def _tema(numero, situacao, palavra, afetado="", julgado="", tese=""):
+    return tribunais.TemaLido("STJ", numero, situacao, palavra, afetado,
+                              julgado, "", "Questão", tese)
+
+
+@teste
+def o_que_o_tribunal_diz_chega_a_tela_sem_mudar_o_catalogo():
+    """O catálogo real diz que o Tema 1.302 do STJ está "afetado". Se a
+    leitura do tribunal disser que foi julgado ontem, a tela mostra as duas
+    coisas — e a novidade nasce, dizendo que o alcance ainda não foi
+    calculado. O número de quem "poderia" NÃO é inventado."""
+    from servidor import vigia
+
+    ent = _sindicato_do_fisco()
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        ent.pasta(raiz).mkdir(parents=True)
+        antes = vigia.da_entidade(ent, raiz, hoje="2026-11-28")
+        t = next(x for x in antes["teses"] if x["rotulo"].endswith("Tema 1.302"))
+        checa(t.get("no_tribunal") is None, "sem leitura, nada do tribunal")
+        checa(not any(n["id"] == t["id"] for n in antes["novidades"]),
+              "sem leitura, sem novidade")
+
+        tribunais.guardar(raiz, "STJ", [
+            _tema("1302", "julgado", "Mérito Julgado", "2024-12-18", "2026-11-27"),
+            _tema("1169", "transitado", "Trânsito em Julgado", "2022-10-18",
+                  "2026-05-07", "T"),
+        ], lido_em="2026-11-28T06:00:00+00:00", fonte="https://exemplo.invalid/temas.csv")
+        depois = vigia.da_entidade(ent, raiz, hoje="2026-11-28")
+        t = next(x for x in depois["teses"] if x["rotulo"].endswith("Tema 1.302"))
+        nt = t["no_tribunal"]
+        checa(nt["diverge"] and nt["situacao"] == "Mérito Julgado"
+              and nt["julgado_em"] == "2026-11-27"
+              and nt["lido_em"].startswith("2026-11-28"), f"no_tribunal: {nt}")
+        checa(t["situacao"] == "afetado", "o catálogo NÃO foi alterado")
+        nov = [n for n in depois["novidades"] if n["id"] == t["id"]]
+        checa(len(nov) == 1 and nov[0]["evento"] == "julgado"
+              and nov[0]["data"] == "2026-11-27" and nov[0].get("do_tribunal") is True,
+              f"novidade: {nov}")
+        frase = nov[0]["frase"] if nov else ""
+        checa("julgou o Tema 1.302 em 27/11/2026" in frase
+              and "catálogo" in frase and "poderia" not in frase,
+              f"a frase não promete o que não foi calculado: {frase!r}")
+        # O que BATE aparece como lido, sem alarme e sem novidade.
+        ok = next(x for x in depois["teses"] if x["rotulo"].endswith("Tema 1.169"))
+        checa(ok["no_tribunal"]["diverge"] is False, f"1169: {ok['no_tribunal']}")
+        # Tema do STF não ganha selo do STJ.
+        stf = next(x for x in depois["teses"] if x["tribunal"] == "STF")
+        checa(stf.get("no_tribunal") is None, "STF não foi lido")
+        # Julgamento antigo não é novidade, mesmo divergindo.
+        tribunais.guardar(raiz, "STJ", [
+            _tema("1302", "julgado", "Mérito Julgado", "2024-12-18", "2026-08-01")],
+            lido_em="2026-11-28T06:00:00+00:00", fonte="x")
+        velho = vigia.da_entidade(ent, raiz, hoje="2026-11-28")
+        checa(not any(n.get("do_tribunal") for n in velho["novidades"]),
+              "julgamento de agosto não é novidade de novembro")
+
+
+@teste
+def uma_leitura_por_dia_basta():
+    """O agendador chama a ferramenta uma vez por sindicato. A leitura é uma
+    só para todos: com uma recente guardada, não se bate de novo na porta do
+    tribunal."""
+    with tempfile.TemporaryDirectory() as d:
+        raiz = pathlib.Path(d)
+        checa(tribunais.precisa_ler(raiz, "STJ", agora="2026-11-28T06:00:00+00:00"),
+              "sem leitura, precisa")
+        tribunais.guardar(raiz, "STJ", [_tema("1", "afetado", "Afetado")],
+                          lido_em="2026-11-28T06:00:00+00:00", fonte="x")
+        checa(not tribunais.precisa_ler(raiz, "STJ", agora="2026-11-28T09:00:00+00:00"),
+              "três horas depois, não precisa")
+        checa(tribunais.precisa_ler(raiz, "STJ", agora="2026-11-29T06:30:00+00:00"),
+              "no dia seguinte, precisa")
+
+
 def main() -> int:
     print("=" * 70)
     print("TRIBUNAIS — a leitura do que o STJ publica sobre os temas")

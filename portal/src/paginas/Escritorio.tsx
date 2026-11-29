@@ -36,7 +36,7 @@ import { Historico } from "../componentes/Historico";
 import { ProtoNoTopo } from "../componentes/ProtoNoTopo";
 import { Aviso, Botao, Campo, Cartao, Destaque, Mini } from "../componentes/ui";
 import * as api from "../lib/envio";
-import { haQuanto, rotuloDaSituacaoDaTese, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
+import { emQuePeEsta, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
 import {
   csvDosCasos,
   diasNaFila,
@@ -330,7 +330,7 @@ function LinhaDaTese({
   onAlternar: () => void;
 }) {
   const [vendo, setVendo] = useState("");
-  const quando = haQuanto(tese.data, new Date());
+  const pe = emQuePeEsta(tese, new Date());
   const pendente = tese.tipo === "tema" && tese.situacao === "afetado";
   return (
     <div className="rounded-xl border border-borda bg-carta">
@@ -350,10 +350,21 @@ function LinhaDaTese({
         <span className="min-w-0 flex-1">
           <span className="block text-[17px] font-semibold text-tinta">{tese.rotulo}</span>
           <span className="mt-1 flex flex-wrap gap-2">
-            {rotuloDaSituacaoDaTese(tese) ? (
-              <span className="rounded-full bg-papel px-2.5 py-0.5 text-[13px] font-medium text-tinta/80">
-                {rotuloDaSituacaoDaTese(tese)}
-                {quando && !pendente ? ` ${quando}` : ""}
+            {pe.texto ? (
+              <span
+                className={
+                  "rounded-full px-2.5 py-0.5 text-[13px] font-medium " +
+                  (pe.aAtualizar ? "bg-bom/15 text-tinta" : "bg-papel text-tinta/80")
+                }
+              >
+                {pe.texto}
+              </span>
+            ) : null}
+            {/* O TRIBUNAL ANDOU E O CATÁLOGO NÃO: dito na linha, para ninguém
+                ler o número abaixo como se já contasse o julgamento. */}
+            {pe.aAtualizar ? (
+              <span className="rounded-full bg-ambar px-2.5 py-0.5 text-[13px] font-medium text-tinta">
+                Catálogo a atualizar
               </span>
             ) : null}
             <span
@@ -430,6 +441,14 @@ function LinhaDaTese({
               {tese.fonte ? <p className="text-sm text-tinta/60">Fonte: {tese.fonte}</p> : null}
             </div>
           </details>
+          {tese.no_tribunal ? (
+            <p className="text-sm text-tinta/70">
+              {tese.no_tribunal.diverge
+                ? tese.no_tribunal.frase + " Os números acima ainda são os do catálogo."
+                : `Confere com o arquivo oficial do ${tese.tribunal}.`}{" "}
+              Lido em {tese.no_tribunal.lido_em.slice(8, 10)}/{tese.no_tribunal.lido_em.slice(5, 7)}.
+            </p>
+          ) : null}
           {!tese.conferida && !pendente ? (
             <p className="text-sm text-tinta/60">
               Simulação: vale depois que um advogado conferir a tese.
@@ -788,7 +807,7 @@ export function Escritorio({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[16px] font-semibold text-tinta">{t.rotulo}</span>
                     <span className="block text-sm text-tinta/75">
-                      {rotuloDaSituacaoDaTese(t)} {pendente ? "" : haQuanto(t.data, new Date())} ·{" "}
+                      {emQuePeEsta(t, new Date()).texto} ·{" "}
                       {t.porSindicato.length} {t.porSindicato.length === 1 ? "sindicato" : "sindicatos"}
                     </span>
                   </span>

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { alcanceEmPalavras, haQuanto, rotuloDaSituacaoDaTese, saudacao, tesesJuntas } from "./teses";
+import { alcanceEmPalavras, emQuePeEsta, haQuanto, rotuloDaSituacaoDaTese, saudacao, tesesJuntas } from "./teses";
 
 const tese = {
   id: "T", tipo: "tema", rotulo: "STJ, Tema 9.001", tribunal: "STJ", situacao: "julgado",
@@ -95,5 +95,34 @@ describe("há quanto tempo", () => {
   it("data que não se lê, ou no futuro, não vira palavra", () => {
     expect(haQuanto("", hoje)).toBe("");
     expect(haQuanto("2027-01-01", hoje)).toBe("");
+  });
+});
+
+describe("em que pé está, contando o que o tribunal publicou", () => {
+  const hoje = new Date(2026, 10, 28, 10);
+  const base = { tipo: "tema", tribunal: "STJ", situacao: "afetado", data: "2024-12-18" };
+  const lido = { situacao: "Mérito Julgado", decidido: true, julgado_em: "2026-11-27",
+    afetado_em: "2024-12-18", lido_em: "2026-11-28T06:00:00+00:00", fonte: "x", frase: "" };
+
+  it("sem leitura do tribunal, vale o catálogo", () => {
+    expect(emQuePeEsta(base, hoje)).toEqual({ texto: "Vai ser julgado", aAtualizar: false });
+    expect(emQuePeEsta({ ...base, situacao: "julgado", data: "2026-11-27" }, hoje))
+      .toEqual({ texto: "Julgado ontem", aAtualizar: false });
+  });
+
+  it("o tribunal julgou e o catálogo não sabe: diz o que o tribunal diz, e que falta atualizar", () => {
+    expect(emQuePeEsta({ ...base, no_tribunal: { ...lido, diverge: true } }, hoje))
+      .toEqual({ texto: "Julgado ontem no STJ", aAtualizar: true });
+  });
+
+  it("divergência que não é julgamento mostra a palavra do tribunal", () => {
+    const nt = { ...lido, situacao: "Em Julgamento", decidido: false, julgado_em: "", diverge: true };
+    expect(emQuePeEsta({ ...base, no_tribunal: nt }, hoje))
+      .toEqual({ texto: "No STJ: Em Julgamento", aAtualizar: true });
+  });
+
+  it("quando batem, vale o catálogo, sem alarme", () => {
+    expect(emQuePeEsta({ ...base, no_tribunal: { ...lido, diverge: false } }, hoje).aAtualizar)
+      .toBe(false);
   });
 });

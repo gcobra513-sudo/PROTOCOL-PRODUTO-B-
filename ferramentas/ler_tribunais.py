@@ -98,11 +98,22 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--raiz", required=True, help="a pasta de dados do servidor")
+    # O agendador chama toda ferramenta com `--entidade`. A leitura é uma só
+    # para todos os sindicatos, então o valor não é usado — mas é aceito.
+    p.add_argument("--entidade", default="", help="ignorado (compatibilidade)")
+    p.add_argument("--de-novo", action="store_true",
+                   help="lê mesmo que já haja leitura recente guardada")
     p.add_argument("--catalogos", default=str(RAIZ / "config" / "categorias"))
     args = p.parse_args()
     raiz = pathlib.Path(args.raiz)
 
     anterior = tribunais.carregar(raiz, "STJ")
+    agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    if not args.de_novo and not tribunais.precisa_ler(raiz, "STJ", agora=agora):
+        # UMA LEITURA POR DIA. Com cem sindicatos, o agendador chama isto
+        # cem vezes; só a primeira bate na porta do tribunal.
+        print(f"STJ: já lido em {anterior.lido_em}; nada a fazer agora.")
+        return 0
     try:
         temas, fonte = ler_do_stj()
     except (tribunais.FonteIlegivel, urllib.error.URLError, OSError) as e:
@@ -112,7 +123,6 @@ def main() -> int:
                   file=sys.stderr)
         return 1
 
-    agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
     tribunais.guardar(raiz, "STJ", temas, lido_em=agora, fonte=fonte)
 
