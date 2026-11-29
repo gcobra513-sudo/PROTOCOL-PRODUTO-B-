@@ -317,6 +317,8 @@ class NoDisco:
         # A ÁREA DE MONTAGEM é indexada por protocolo: um envio que caiu
         # entre montar e trocar deixa o documento ali.
         alvos += [pasta / PARCIAL / p for p in protocolos]
+        # e a pasta de saída de uma troca que caiu no meio (`trocar`)
+        alvos += [pasta / PARCIAL / (p + "-sai") for p in protocolos]
         foram = 0
         for alvo in alvos:
             if alvo.is_dir():

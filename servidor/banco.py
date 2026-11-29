@@ -1217,6 +1217,18 @@ def apagar_pessoa(url: str, entidade: str, cpf: str) -> dict[str, int]:
             )
             if cur.rowcount:
                 saiu["recebimento"] = cur.rowcount
+        # E O ENVIO DELA QUE NINGUÉM REFERENCIA (auditoria de 29/11/2026).
+        # O recebimento de um CADASTRO é de uma pessoa só, e guarda em
+        # `payload` a linha inteira; sem afirmação apontando para ele, o
+        # passo acima não o via e ele ficava para sempre.
+        cur.execute(
+            "DELETE FROM recebimento r WHERE r.entidade = %s AND "
+            "r.tipo = 'cadastro' AND regexp_replace("
+            "coalesce(r.payload->'linha'->>'cpf', ''), '\\D', '', 'g') = %s",
+            (entidade, digitos),
+        )
+        if cur.rowcount:
+            saiu["recebimento"] = saiu.get("recebimento", 0) + cur.rowcount
     return saiu
 
 

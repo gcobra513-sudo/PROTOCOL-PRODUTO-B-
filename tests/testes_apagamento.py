@@ -1277,6 +1277,65 @@ def teste_apagar_leva_as_leituras_humanas_da_pessoa():
     print("  ok     as leituras da pessoa saem, a do vizinho fica")
 
 
+def teste_a_medicao_nao_tem_ponto_cego():
+    """AUDITORIA DE 29/11/2026, item 6. Quatro lugares em que a pessoa
+    podia continuar e `vestigios` devolvia lista vazia — que é a resposta
+    que o sindicato dá ao titular."""
+    secao("vestigios: os pontos cegos")
+    import json as _json
+
+    from servidor import apagamento, banco
+
+    cpf = _cpf(777_001)
+    ent, raiz = _entidade_em_disco("demo-cego")
+    pasta = ent.pasta(raiz)
+    pasta.mkdir(parents=True, exist_ok=True)
+    portao = _portao_de_teste(raiz)
+
+    def medir():
+        return apagamento.vestigios(URL, ent, raiz, cpf, portao=portao)
+
+    # 1. ARQUIVO GRANDE. Passava do teto e era pulado, calado.
+    grande = pasta / "exportado.csv"
+    with open(grande, "wb") as f:
+        f.seek(70 * 1024 * 1024)                # 70 MB, sem ocupar disco
+        f.write(f"\nFULANA;{cpf}\n".encode())
+    checa(any("exportado.csv" in v for v in medir()),
+          f"arquivo acima do teto foi pulado em silêncio: {medir()}")
+    grande.unlink()
+
+    # 2. CÓPIA DE SEGURANÇA, com extensão que a varredura não conhecia.
+    copia = pasta / "filiados.csv.bak"
+    copia.write_text(f"cpf;email\n{cpf};a@exemplo.invalid\n", "utf-8")
+    checa(any("filiados.csv.bak" in v for v in medir()),
+          f"a cópia de segurança não foi vista: {medir()}")
+    copia.unlink()
+
+    # 3. O CPF NO MEIO DE DOIS PEDAÇOS da leitura — a varredura lê aos
+    #    pedaços, e a emenda não pode esconder ninguém.
+    emenda = pasta / "emenda.log"
+    emenda.write_bytes(b"z" * (apagamento._PEDACO - 5) + cpf.encode() + b"z" * 50)
+    checa(any("emenda.log" in v for v in medir()),
+          "o CPF na emenda de dois pedaços passou")
+    emenda.unlink()
+
+    # 4. O RECEBIMENTO NO BANCO que ninguém referencia: o envio inteiro da
+    #    pessoa em `payload`, sem linha em tabela nenhuma apontando para ele.
+    with banco.sessao(URL, ent.apelido) as cur:
+        cur.execute(
+            "INSERT INTO recebimento (entidade, tipo, origem, payload, sha256) "
+            "VALUES (%s, 'cadastro', 'PRT-ORFAO', %s::jsonb, %s)",
+            (ent.apelido, _json.dumps(_registro_do_diario(cpf, "PRT-ORFAO")),
+             "sha-orfao-" + cpf))
+    checa(any("recebimento" in v for v in medir()),
+          f"o recebimento órfão não foi visto: {medir()}")
+    checa(cpf not in " ".join(medir()), "a medição publicou o CPF")
+    saiu = banco.apagar_pessoa(URL, ent.apelido, cpf)
+    checa(saiu.get("recebimento") == 1 and medir() == [],
+          f"apagar não levou o recebimento órfão: {saiu} {medir()}")
+    print("  ok     arquivo grande, cópia, emenda e recebimento órfão: vistos")
+
+
 TESTES = [
     teste_o_tombstone_guarda_o_pedido_e_nunca_o_cpf,
     teste_o_tombstone_nao_atravessa_entidade,
@@ -1310,6 +1369,7 @@ TESTES = [
     teste_apagar_limpa_a_area_de_montagem,
     teste_apagar_nao_destroi_recebimento_de_outra_ingestao,
     teste_a_redacao_nao_destroi_a_linha_truncada_de_terceiro,
+    teste_a_medicao_nao_tem_ponto_cego,
 ]
 
 
