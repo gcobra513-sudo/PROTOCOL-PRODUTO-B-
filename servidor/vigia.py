@@ -115,12 +115,12 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
 def _radar(catalogo, raiz: pathlib.Path, hoje: str) -> list[dict]:
     """Temas novos, fora do catálogo deste sindicato, que podem interessar.
 
-    O STJ é olhado para todo mundo. O tribunal de mentira só para quem o
+    O STJ e o STF são olhados para todo mundo. O tribunal de mentira só para quem o
     cita no catálogo — isto é, só para a demonstração.
     """
     citados = {(e.tribunal.strip(), str(e.tema).strip())
                for e in catalogo.entendimentos}
-    onde = {"STJ"} | ({tribunais.DE_EXEMPLO}
+    onde = {"STJ", "STF"} | ({tribunais.DE_EXEMPLO}
                       if any(t == tribunais.DE_EXEMPLO for t, _ in citados)
                       else set())
     achados: list[dict] = []
