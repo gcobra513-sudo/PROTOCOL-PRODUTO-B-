@@ -56,7 +56,9 @@ log = logging.getLogger("protocol.agenda")
 #: `teses` é o aviso da manhã: o que os tribunais julgaram, e quantas pessoas
 #: da base alcança (`ferramentas/avisar_teses.py`). Depois de `reavaliar`,
 #: porque fala do mesmo catálogo; no fim, porque é e-mail.
-TAREFAS = ("coletar", "avisar", "reavaliar", "pedidos", "parados", "teses")
+# `tribunais` ANTES de `teses`: o aviso da manhã precisa da leitura do dia.
+TAREFAS = ("coletar", "avisar", "reavaliar", "pedidos", "parados",
+           "tribunais", "teses")
 
 #: A partir de quanto tempo sem uma execução BOA o trabalho conta como
 #: atrasado. Os trabalhos são diários: menos que 24h daria alarme falso a
@@ -321,6 +323,9 @@ def tarefas_padrao(cfg):
         # repete, uma vez por semana por caso, enquanto o escritório não
         # confirmar. Sai com 1 se o lembrete de algum escritório não saiu.
         "parados": _rodar("lembrar_parados.py", []),
+        # A LEITURA DOS TRIBUNAIS: o arquivo oficial do STJ, uma vez por dia
+        # para todos os sindicatos (a ferramenta não repete o download).
+        "tribunais": _rodar("ler_tribunais.py", []),
         # O AVISO DA MANHÃ: novidade nos tribunais, uma vez por novidade.
         "teses": _rodar("avisar_teses.py", []),
     }

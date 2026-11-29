@@ -83,7 +83,11 @@ export function tesesJuntas(
       juntas.set(t.id, atual);
     }
   }
-  return [...juntas.values()].sort((a, b) => (b.data || "").localeCompare(a.data || ""));
+  // A data que ordena é a do fato MAIS NOVO: se o tribunal julgou e o
+  // catálogo ainda não sabe, é a do julgamento.
+  const quando = (t: TeseJunta) =>
+    (t.no_tribunal?.diverge && t.no_tribunal.julgado_em) || t.data || "";
+  return [...juntas.values()].sort((a, b) => quando(b).localeCompare(quando(a)));
 }
 
 /** "hoje", "ontem", "há 12 dias". Vazio para data ilegível ou no futuro. */
@@ -97,4 +101,28 @@ export function haQuanto(data: string, agora: Date): string {
   if (dias === 0) return "hoje";
   if (dias === 1) return "ontem";
   return `há ${dias} dias`;
+}
+
+/** Em que pé a tese está, para o selo da linha.
+ *
+ *  QUANDO O TRIBUNAL JÁ ANDOU E O CATÁLOGO NÃO, vale a palavra do tribunal —
+ *  é o fato público, lido do arquivo oficial dele — e `aAtualizar` avisa que
+ *  o catálogo ficou para trás. Os NÚMEROS de quem a tese alcança continuam
+ *  os do catálogo: a máquina sabe que foi julgado, não a quem serve.
+ */
+export function emQuePeEsta(
+  t: Pick<Tese, "tipo" | "situacao" | "data" | "tribunal" | "no_tribunal">,
+  agora: Date,
+): { texto: string; aAtualizar: boolean } {
+  const nt = t.no_tribunal;
+  if (nt?.diverge && nt.decidido) {
+    const quando = haQuanto(nt.julgado_em, agora);
+    return { texto: `Julgado ${quando} no ${t.tribunal}`.replace("  ", " "), aAtualizar: true };
+  }
+  if (nt?.diverge && nt.situacao) {
+    return { texto: `No ${t.tribunal}: ${nt.situacao}`, aAtualizar: true };
+  }
+  const rotulo = rotuloDaSituacaoDaTese(t);
+  const quando = t.situacao === "afetado" ? "" : haQuanto(t.data, agora);
+  return { texto: [rotulo, quando].filter(Boolean).join(" "), aAtualizar: false };
 }

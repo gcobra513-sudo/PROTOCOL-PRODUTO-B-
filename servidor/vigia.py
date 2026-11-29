@@ -20,7 +20,7 @@ import pathlib
 
 from nucleo import entendimentos, teses
 
-from . import banco, deposito, escritorios, fichas, rol, substituidos
+from . import banco, deposito, escritorios, fichas, rol, substituidos, tribunais
 
 AVISADAS = "teses_avisadas.json"
 
@@ -46,12 +46,14 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
         fichas_por_cpf=fichas.por_cpf(pasta))
     conferida = {t.id: t.conferida for t in lista}
     hoje = hoje or dt.datetime.now(dt.UTC).date().isoformat()
-    return {
+    do_tribunal = _lido_dos_tribunais(catalogo, raiz)
+    saida = {
         "teses": [{
             "id": t.id, "tipo": t.tipo, "rotulo": t.rotulo,
             "tribunal": t.tribunal, "situacao": t.situacao, "data": t.data,
             "questao": t.questao, "tese": t.tese, "fonte": t.fonte,
             "conferida": t.conferida, **alcance[t.id],
+            **({"no_tribunal": do_tribunal[t.id]} if t.id in do_tribunal else {}),
         } for t in lista],
         "novidades": [{
             "id": n.id, "evento": n.evento, "data": n.data,
@@ -63,6 +65,78 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
                 conferida=conferida[n.id]),
         } for n in teses.novidades(lista, hoje=hoje)],
     }
+
+    # O QUE O TRIBUNAL JULGOU E O CATÁLOGO AINDA NÃO REGISTRA. A novidade
+    # nasce da leitura do arquivo oficial — mas SEM número de quem "poderia":
+    # esse número depende de a tese ser lida e conferida por advogado, e o
+    # catálogo ainda trata o tema como pendente. Diz-se o que se sabe: foi
+    # julgado, e tantas pessoas são da carreira que ele alcança.
+    ja = {(n["id"], n["evento"]) for n in saida["novidades"]}
+    agora = dt.date.fromisoformat(hoje[:10])
+    por_id = {t.id: t for t in lista}
+    for tid, nt in do_tribunal.items():
+        if not (nt["diverge"] and nt["decidido"] and nt["julgado_em"]):
+            continue
+        if (tid, "julgado") in ja:
+            continue
+        try:
+            passou = agora - dt.date.fromisoformat(nt["julgado_em"])
+        except ValueError:
+            continue
+        if not dt.timedelta(0) <= passou <= dt.timedelta(
+                days=teses.DIAS_DE_NOVIDADE):
+            continue
+        t = por_id[tid]
+        da_carreira = alcance[tid]["poderiam"] + alcance[tid]["dependem"]
+        tema = t.rotulo.split(", ", 1)[-1]
+        dia = nt["julgado_em"]
+        saida["novidades"].append({
+            "id": tid, "evento": "julgado", "data": dia, "rotulo": t.rotulo,
+            "do_tribunal": True,
+            "frase": (
+                f"O {t.tribunal} julgou o {tema} em "
+                f"{dia[8:10]}/{dia[5:7]}/{dia[:4]}, segundo o arquivo oficial "
+                f"do tribunal. No {ent.nome}, "
+                f"{'1 pessoa é' if da_carreira == 1 else f'{da_carreira} pessoas são'} "
+                "da carreira que ele alcança. O catálogo ainda não registra "
+                "o julgamento: o alcance só é calculado depois que um "
+                "advogado conferir a tese."),
+        })
+    saida["novidades"].sort(key=lambda n: n["data"], reverse=True)
+    return saida
+
+
+def _lido_dos_tribunais(catalogo, raiz: pathlib.Path) -> dict[str, dict]:
+    """id do tema -> o que o tribunal diz dele hoje, para os temas do
+    catálogo cujo tribunal tem leitura guardada. Não altera o catálogo: põe
+    o fato do tribunal AO LADO do que o catálogo declara, e diz se batem."""
+    saida: dict[str, dict] = {}
+    leituras: dict[str, tribunais.Leitura | None] = {}
+    for e in catalogo.entendimentos:
+        tribunal, numero = e.tribunal.strip(), str(e.tema).strip()
+        if not numero or not tribunais.tem_fonte(tribunal):
+            continue
+        if tribunal not in leituras:
+            leituras[tribunal] = tribunais.carregar(raiz, tribunal)
+        leitura = leituras[tribunal]
+        if leitura is None:
+            continue
+        lido = next((t for t in leitura.temas if t.numero == numero), None)
+        achados = tribunais.confrontar(
+            [{"tribunal": tribunal, "tema": numero, "situacao": e.situacao,
+              "julgado_em": e.julgado_em, "afetado_em": e.afetado_em}],
+            leitura.temas)
+        saida[e.id] = {
+            "situacao": lido.situacao_no_tribunal if lido else "",
+            "decidido": bool(lido and lido.situacao in ("julgado", "transitado")),
+            "julgado_em": lido.julgado_em if lido else "",
+            "afetado_em": lido.afetado_em if lido else "",
+            "lido_em": leitura.lido_em,
+            "fonte": leitura.fonte,
+            "diverge": bool(achados),
+            "frase": achados[0].frase if achados else "",
+        }
+    return saida
 
 
 def pessoas_da_tese(ent, raiz: pathlib.Path, tese_id: str, *,
