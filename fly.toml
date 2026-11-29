@@ -1,0 +1,43 @@
+# PRODUÇÃO no Fly, em São Paulo. A demonstração continua no Render.
+#
+# UMA MÁQUINA SÓ, E SEMPRE LIGADA — e as duas coisas são de propósito:
+#
+# - UMA: o diário de envios mora no disco desta máquina, e a tranca que
+#   impede dois envios de se atropelarem é do sistema de arquivos dela. Duas
+#   máquinas seriam dois diários.
+# - SEMPRE LIGADA: é este processo que roda as tarefas diárias (a leitura
+#   dos tribunais, o aviso da manhã, os lembretes). Máquina que dorme sem
+#   visita não lê tribunal nenhum.
+
+app = "protocol-producao"
+primary_region = "gru"
+
+[build]
+  dockerfile = "implantacao/fly/Dockerfile"
+
+[env]
+  # O endereço público. Trocar pelos do domínio próprio quando houver.
+  PROTOCOL_ORIGENS = "https://protocol-producao.fly.dev"
+  PROTOCOL_PORTAL = "https://protocol-producao.fly.dev"
+
+[mounts]
+  source = "protocol_dados"
+  destination = "/dados"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/saude"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "40s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

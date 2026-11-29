@@ -113,6 +113,12 @@ class Config:
     #: cabeçalho" — e é uma afirmação sobre a implantação, que só quem a
     #: monta pode fazer. Por isso não tem padrão útil.
     proxies_confiaveis: tuple[str, ...] = ()
+    #: O cabeçalho em que a HOSPEDAGEM escreve o endereço do cliente, quando
+    #: ela tem um próprio (no Fly, `Fly-Client-IP`). Declará-lo é afirmar
+    #: duas coisas sobre a implantação: que o proxy da hospedagem SOBRESCREVE
+    #: esse cabeçalho, e que este servidor só é alcançável através dele. Fora
+    #: disso, quem pede escolheria a própria origem. Vazio por padrão.
+    cabecalho_do_cliente: str = ""
     #: Para onde vai o aviso de que a planilha de um sindicato deixou um
     #: PEDIDO esperando — troca de e-mail de quem já entra, ou entrada nova
     #: com e-mail repetido. Esses pedidos só valem depois de conferidos por
@@ -218,6 +224,13 @@ def carregar(ambiente: dict[str, str] | None = None) -> Config:
         p.strip() for p in proxies_cru.split(",") if p.strip()
     )
 
+    cabecalho_do_cliente = amb.get("PROTOCOL_CABECALHO_DO_CLIENTE", "").strip()
+    if cabecalho_do_cliente and not all(
+            c.isalnum() or c == "-" for c in cabecalho_do_cliente):
+        raise ConfiguracaoInvalida(
+            f"PROTOCOL_CABECALHO_DO_CLIENTE={cabecalho_do_cliente!r} não é "
+            "nome de cabeçalho (letras, dígitos e hífen).")
+
     origens_cru = amb.get("PROTOCOL_ORIGENS", "").strip()
     if origens_cru:
         origens = tuple(o.strip() for o in origens_cru.split(",") if o.strip())
@@ -315,6 +328,7 @@ def carregar(ambiente: dict[str, str] | None = None) -> Config:
         modo_ensaio=modo_ensaio,
         origens=origens,
         proxies_confiaveis=proxies_confiaveis,
+        cabecalho_do_cliente=cabecalho_do_cliente.lower(),
         smtp_host=amb.get("PROTOCOL_SMTP_HOST", "").strip(),
         smtp_porta=smtp_porta,
         smtp_usuario=amb.get("PROTOCOL_SMTP_USUARIO", "").strip(),
