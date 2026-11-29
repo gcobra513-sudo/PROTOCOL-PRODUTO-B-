@@ -881,6 +881,159 @@ def teste_manifesto_se_refaz_do_diario():
     print("  ok     manifesto apagado se refaz igual a partir do diário")
 
 
+def teste_o_envio_nao_rele_o_diario_inteiro_a_cada_cadastro():
+    """TESTE DE CARGA DE 29/11/2026. Com 40 mil cadastros, cada envio relia
+    e reescrevia o histórico inteiro (o diário, duas vezes, e o manifesto):
+    0,9 s por envio, e 20 envios juntos levavam 25 s. O que o envio precisa
+    saber do diário — se a pessoa já tinha cadastro — sai de um índice que
+    só lê o que chegou desde a última vez."""
+    secao("o envio com a base grande")
+    import json as _json
+
+    from servidor import deposito, entidades as mod_entidades
+
+    c = Cenario()
+    ent = mod_entidades.Cadastro(c.raiz).resolver("demo-teste")
+    pasta = ent.pasta(c.raiz)
+    primeiro = c.enviar(c.token(), linha(), pacote()).json()["protocolo"]
+    checa(deposito.ja_cadastrado(ent, c.raiz, CPF) == primeiro, "o índice não viu o envio")
+
+    # O ÍNDICE É INCREMENTAL: depois de ler, mais linhas no diário não fazem
+    # reler as antigas.
+    lidas = []
+    original = _json.loads
+    def contando(texto, *a, **k):
+        lidas.append(1)
+        return original(texto, *a, **k)
+    modelo = deposito.ler_diario(pasta)[-1]
+    with open(pasta / deposito.DIARIO, "a", encoding="utf-8") as fh:
+        for i in range(300):
+            fh.write(_json.dumps({**modelo, "protocolo": f"PRT-X-{i}",
+                                  "linha": {**modelo["linha"], "cpf": f"{i:011d}"}}) + "\n")
+    deposito.ja_cadastrado(ent, c.raiz, CPF)            # lê as 300 novas
+    deposito.json.loads = contando
+    try:
+        checa(deposito.ja_cadastrado(ent, c.raiz, "00000000007") == "PRT-X-7"
+              and deposito.ja_cadastrado(ent, c.raiz, CPF) == primeiro
+              and deposito.ja_cadastrado(ent, c.raiz, "99999999999") == "",
+              "o índice respondeu errado")
+        checa(len(lidas) == 0, f"releu {len(lidas)} linhas do diário para responder")
+    finally:
+        deposito.json.loads = original
+
+    # REDIGIR (apagamento) TROCA O ARQUIVO: o índice recomeça, e quem foi
+    # apagado deixa de constar.
+    deposito.redigir_no_diario(ent, c.raiz, CPF)
+    checa(deposito.ja_cadastrado(ent, c.raiz, CPF) == "",
+          "o índice ainda aponta o envio de quem foi apagado")
+
+    # O MANIFESTO, na base grande, é refeito de tempos em tempos e não a
+    # cada envio — e na pequena continua na hora (os outros testes cobram).
+    feitas = []
+    de_verdade = deposito.reconstruir_manifesto
+    deposito.reconstruir_manifesto = lambda *a, **k: (feitas.append(1), de_verdade(*a, **k))[1]
+    antigo = deposito.MANIFESTO_NA_HORA_ATE
+    deposito.MANIFESTO_NA_HORA_ATE = 100           # esta base tem 301 linhas
+    try:
+        for i in range(4):
+            deposito.depositar(ent, c.raiz, {**linha(), "cpf": f"{i:011d}"},
+                               {"contribuicao-1.pdf": b"%PDF-1.4 x"})
+        checa(len(feitas) <= 1, f"o manifesto foi refeito {len(feitas)} vezes em 4 envios seguidos")
+        # ...e quem pede o manifesto em dia, tem.
+        deposito.manifesto_em_dia(ent, c.raiz)
+        texto = (ent.entrega(c.raiz) / deposito.MANIFESTO).read_text("utf-8")
+        checa("00000000003" in texto, "o manifesto pedido em dia não trouxe o último envio")
+    finally:
+        deposito.reconstruir_manifesto = de_verdade
+        deposito.MANIFESTO_NA_HORA_ATE = antigo
+    print("  ok     índice incremental, e o manifesto sem refazer a cada envio")
+
+
+def teste_o_retrato_so_vale_enquanto_nada_mudou():
+    """TESTE DE CARGA DE 29/11/2026: as telas do gestor recalculavam a base
+    inteira a cada abertura. O cálculo fica guardado — e só é servido se o
+    carimbo da base é o mesmo. Carimbo novo, cálculo novo, sempre."""
+    secao("o retrato da base")
+    import threading
+    import time as _time
+
+    from servidor import retrato
+
+    r = retrato.Retratos(sindicatos=2)
+    feitos = []
+    def calcular(valor):
+        def f():
+            feitos.append(valor); _time.sleep(0.05); return valor
+        return f
+    checa(r.de("s1", "base", "c1", calcular("A")) == "A"
+          and r.de("s1", "base", "c1", calcular("B")) == "A" and feitos == ["A"],
+          f"mesmo carimbo recalculou: {feitos}")
+    checa(r.de("s1", "base", "c2", calcular("C")) == "C",
+          "CARIMBO NOVO E O VALOR VELHO FOI SERVIDO")
+    checa(r.de("s1", "outro", "c2", calcular("D")) == "D"
+          and r.de("s2", "base", "c2", calcular("E")) == "E",
+          "um nome ou um sindicato respondeu pelo outro")
+    # QUATRO TELAS JUNTAS: uma calcula, as outras esperam o resultado dela.
+    feitos.clear()
+    saidas = []
+    linhas = [threading.Thread(target=lambda: saidas.append(
+        r.de("s1", "pesado", "c9", calcular("X")))) for _ in range(4)]
+    [l.start() for l in linhas]; [l.join() for l in linhas]
+    checa(saidas == ["X"] * 4 and feitos == ["X"], f"calculou {len(feitos)} vezes para 4 pedidos juntos")
+    # Só os últimos sindicatos ficam na memória.
+    r.de("s3", "base", "c", calcular("F"))
+    feitos.clear()
+    r.de("s1", "pesado", "c9", calcular("Y")); r.de("s3", "base", "c", calcular("Z"))
+    checa(feitos == [], f"o sindicato recém-usado foi despejado: {feitos}")
+    r.de("s2", "base", "c2", calcular("W"))
+    checa(feitos == ["W"], "guardou mais sindicatos do que o limite")
+    print("  ok     carimbo igual serve; carimbo novo recalcula; um cálculo por vez")
+
+
+def teste_as_telas_do_filiado_nao_releem_a_base_inteira():
+    """TESTE DE CARGA DE 29/11/2026. Com 40 mil filiados, pedir o código de
+    acesso relia a lista inteira de filiados (0,2 s), e cada tela do filiado
+    relia a lista E o diário inteiro, calculando 40 mil marcadores para
+    achar uma pessoa (0,4 a 0,6 s por tela). São as telas de MAIS gente."""
+    secao("as telas do filiado com a base grande")
+    from servidor import deposito, rol
+    from servidor import entidades as mod_entidades
+
+    c = Cenario()
+    ent = mod_entidades.Cadastro(c.raiz).resolver("demo-teste")
+    pasta = ent.pasta(c.raiz)
+
+    # O ROL: lido uma vez, e de novo só quando o arquivo muda.
+    um = rol.carregar(pasta)
+    checa(rol.carregar(pasta) is um, "o rol foi relido sem o arquivo ter mudado")
+    rol.acrescentar(pasta, [("52998224725", "nova@exemplo.invalid")])
+    checa(rol.carregar(pasta).email_de("52998224725") == "nova@exemplo.invalid",
+          "O ROL MUDOU E O VELHO FOI SERVIDO")
+
+    # O DIÁRIO: as linhas de UMA pessoa, sem ler as das outras.
+    token = c.token()
+    c.enviar(token, linha(), pacote())
+    c.enviar(c.token(), {**linha(), "telefone": "(61) 98888-1111"}, pacote())
+    dela = deposito.linhas_de(pasta, CPF)
+    checa(len(dela) == 2 and dela[-1]["telefone"] == "(61) 98888-1111"
+          and deposito.linhas_de(pasta, "52998224725") == [],
+          f"as linhas da pessoa: {len(dela)}")
+    lidos = []
+    original = deposito.ler_diario
+    deposito.ler_diario = lambda *a, **k: (lidos.append(1), original(*a, **k))[1]
+    try:
+        r = c.cliente.get("/api/minhas-acoes",
+                          headers={"Authorization": f"Bearer {c.token()}"})
+        checa(r.status_code == 200, f"minhas-acoes: {r.status_code}")
+        checa(lidos == [], "a tela do filiado leu o diário INTEIRO")
+    finally:
+        deposito.ler_diario = original
+    # E quem foi apagado some das linhas (a redação troca o arquivo).
+    deposito.redigir_no_diario(ent, c.raiz, CPF)
+    checa(deposito.linhas_de(pasta, CPF) == [], "as linhas de quem foi apagado continuam")
+    print("  ok     rol guardado enquanto não muda; diário lido só na parte da pessoa")
+
+
 def main() -> int:
     print("=" * 70)
     print("SERVIDOR DO PORTAL")
@@ -935,6 +1088,9 @@ TESTES = [
     teste_isolamento_entre_entidades,
     teste_o_manifesto_nao_entrega_formula_viva_ao_excel,
     teste_manifesto_se_refaz_do_diario,
+    teste_o_envio_nao_rele_o_diario_inteiro_a_cada_cadastro,
+    teste_o_retrato_so_vale_enquanto_nada_mudou,
+    teste_as_telas_do_filiado_nao_releem_a_base_inteira,
 ]
 
 

@@ -47,6 +47,7 @@ import csv
 import fcntl
 import functools
 import io
+import threading
 import os
 import pathlib
 import re
@@ -251,7 +252,31 @@ def carregar_gestores(pasta_entidade: pathlib.Path) -> Rol:
     return _carregar(caminho)
 
 
+#: O rol já lido, por arquivo — enquanto o ARQUIVO for o mesmo (mesmo inode,
+#: tamanho e hora de gravação). Medido em 29/11/2026: com 40 mil filiados,
+#: pedir um código de acesso relia e reconferia as 40 mil linhas, e cada
+#: tela do filiado também. NINGUÉM MUDA o `Rol` que recebe: é o mesmo
+#: objeto para todos os pedidos.
+_ja_lidos: dict[str, tuple[tuple, "Rol"]] = {}
+_trava_dos_lidos = threading.Lock()
+
+
 def _carregar(caminho: pathlib.Path) -> Rol:
+    estado = caminho.stat()
+    marca = (estado.st_dev, estado.st_ino, estado.st_size, estado.st_mtime_ns)
+    with _trava_dos_lidos:
+        achado = _ja_lidos.get(str(caminho))
+        if achado is not None and achado[0] == marca:
+            return achado[1]
+    lido = _ler(caminho)
+    with _trava_dos_lidos:
+        _ja_lidos[str(caminho)] = (marca, lido)
+        while len(_ja_lidos) > 16:
+            _ja_lidos.pop(next(iter(_ja_lidos)))
+    return lido
+
+
+def _ler(caminho: pathlib.Path) -> Rol:
     por_cpf: dict[str, str] = {}
     recusados: list[str] = []
     # O MESMO arquivo que `acervo.py` lê, do mesmo Excel. Abrir só em

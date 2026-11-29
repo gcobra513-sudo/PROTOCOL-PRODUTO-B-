@@ -44,6 +44,8 @@ import hashlib
 import io
 import json
 import os
+import time
+import threading
 import pathlib
 import secrets
 from dataclasses import dataclass, field
@@ -406,8 +408,9 @@ def depositar(
         # qualquer outro antes de chegar aqui, e o cofre confere de novo.)
         substituiu = guarda.trocar(entidade, cpf, protocolo, arquivos)
 
-        # 3. o manifesto, refeito do diário.
-        reconstruir_manifesto(entidade, raiz)
+        # 3. o manifesto, refeito do diário — na hora enquanto a base é
+        # pequena, de tempos em tempos quando é grande.
+        _manifesto_depois_do_envio(entidade, raiz)
 
     return Recibo(
         protocolo=protocolo,
@@ -420,15 +423,150 @@ def depositar(
     )
 
 
+# O ÍNDICE DO DIÁRIO. Medido em 29/11/2026, com 40 mil cadastros: cada envio
+# relia o diário inteiro para saber se a pessoa já tinha cadastro (0,3 s) e
+# o relia de novo para refazer o manifesto (0,5 s). O diário só CRESCE — a
+# única coisa que o reescreve é a redação do apagamento, que troca o arquivo
+# — então o que se sabe dele vale até onde já foi lido, e só o trecho novo
+# precisa ser lido.
+#
+# Guarda CPF -> protocolo do último envio, e mais nada: 40 mil linhas
+# inteiras na memória de um servidor de 1 GB não se justificam por isto.
+
+class _Indice:
+    def __init__(self) -> None:
+        self.arquivo = (-1, -1)         # (dispositivo, inode) do diário lido
+        self.ate = 0                    # até que byte já foi lido
+        self.ultimo: dict[str, str] = {}
+        #: CPF -> onde estão, no arquivo, as linhas dos envios dele.
+        self.onde: dict[str, list[tuple[int, int]]] = {}
+        self.registros = 0
+
+
+_indices: dict[str, _Indice] = {}
+_trava_dos_indices = threading.Lock()
+
+
+def _indice(pasta_entidade: pathlib.Path) -> _Indice:
+    caminho = pasta_entidade / DIARIO
+    with _trava_dos_indices:
+        ind = _indices.setdefault(str(caminho), _Indice())
+        try:
+            estado = os.stat(caminho)
+        except FileNotFoundError:
+            _indices[str(caminho)] = ind = _Indice()
+            return ind
+        # ARQUIVO TROCADO (redação) OU MENOR do que o já lido: o que se
+        # sabia não vale. Recomeça do zero — nunca "ajusta".
+        if (estado.st_dev, estado.st_ino) != ind.arquivo or estado.st_size < ind.ate:
+            ind = _indices[str(caminho)] = _Indice()
+            ind.arquivo = (estado.st_dev, estado.st_ino)
+        if estado.st_size == ind.ate:
+            return ind
+        with open(caminho, "rb") as f:
+            f.seek(ind.ate)
+            novo = f.read()
+        # SÓ LINHA INTEIRA. Uma escrita em andamento deixa o fim sem `\n`;
+        # ela é lida na próxima vez, completa.
+        fim = novo.rfind(b"\n") + 1
+        posicao = ind.ate
+        for inteira in novo[:fim].splitlines(keepends=True):
+            comeco, posicao = posicao, posicao + len(inteira)
+            bruta = inteira.strip()
+            if not bruta:
+                continue
+            ind.registros += 1
+            try:
+                reg = json.loads(bruta.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue                # linha truncada: `ler_diario` a acusa
+            linha = reg.get("linha") if isinstance(reg, dict) else None
+            if isinstance(linha, dict):
+                digitos = validacao.so_digitos(linha.get("cpf") or "")
+                if digitos:
+                    ind.ultimo[digitos] = str(reg.get("protocolo", ""))
+                    ind.onde.setdefault(digitos, []).append(
+                        (comeco, len(inteira)))
+        ind.ate += fim
+        return ind
+
+
 def ja_cadastrado(
     entidade: Entidade, raiz: pathlib.Path, cpf: str
 ) -> str:
     """O protocolo do último envio deste CPF, ou "" se não houver."""
+    return _indice(entidade.pasta(raiz)).ultimo.get(
+        validacao.so_digitos(cpf), "")
+
+
+def linhas_de(pasta_entidade: pathlib.Path, cpf: str) -> list[dict]:
+    """As linhas de cadastro que ESTA pessoa enviou, da mais antiga à mais
+    nova — lendo do diário só os trechos dela, pelo índice."""
     digitos = validacao.so_digitos(cpf)
-    ultimo = ""
-    for reg in ler_diario(entidade.pasta(raiz)):
-        linha = reg.get("linha")
-        if (isinstance(linha, dict)
-                and validacao.so_digitos(linha.get("cpf") or "") == digitos):
-            ultimo = str(reg.get("protocolo", ""))
-    return ultimo
+    ind = _indice(pasta_entidade)
+    trechos = list(ind.onde.get(digitos, ()))
+    if not trechos:
+        return []
+    achadas: list[dict] = []
+    try:
+        with open(pasta_entidade / DIARIO, "rb") as f:
+            # O ARQUIVO QUE SE ABRIU É O QUE O ÍNDICE LEU? Uma redação entre
+            # o índice e esta leitura troca o arquivo, e os trechos
+            # apontariam para o meio da linha de outra pessoa.
+            estado = os.fstat(f.fileno())
+            if (estado.st_dev, estado.st_ino) != ind.arquivo:
+                return linhas_de(pasta_entidade, cpf)
+            for comeco, tamanho in trechos:
+                f.seek(comeco)
+                reg = json.loads(f.read(tamanho).decode("utf-8"))
+                linha = reg.get("linha")
+                # CONFERE DE NOVO: só sai linha cujo CPF é o pedido.
+                if (isinstance(linha, dict) and validacao.so_digitos(
+                        linha.get("cpf") or "") == digitos):
+                    achadas.append(linha)
+    except (OSError, ValueError):
+        # Na dúvida, o caminho lento e certo.
+        return [r["linha"] for r in ler_diario(pasta_entidade)
+                if isinstance(r.get("linha"), dict) and validacao.so_digitos(
+                    r["linha"].get("cpf") or "") == digitos]
+    return achadas
+
+
+#: Até este tanto de envios, o manifesto é refeito A CADA envio, como sempre
+#: foi. Acima, refazê-lo custa mais que o próprio envio, e ele passa a ser
+#: refeito no máximo uma vez a cada `MANIFESTO_A_CADA` segundos. O manifesto
+#: é uma planilha de conferência para quem abre a pasta — a autoridade é o
+#: diário, e nenhuma tela do portal lê o manifesto.
+MANIFESTO_NA_HORA_ATE = 2000
+MANIFESTO_A_CADA = 300.0
+#: Enquanto existe, o manifesto está ATRASADO em relação ao diário.
+MANIFESTO_ATRASADO = "manifesto.atrasado"
+_manifesto_refeito_em: dict[str, float] = {}
+
+
+def _manifesto_depois_do_envio(entidade: Entidade, raiz: pathlib.Path) -> None:
+    pasta = entidade.pasta(raiz)
+    agora = time.monotonic()
+    ultima = _manifesto_refeito_em.get(str(pasta))
+    if (_indice(pasta).registros <= MANIFESTO_NA_HORA_ATE
+            or (ultima is not None and agora - ultima >= MANIFESTO_A_CADA)):
+        manifesto_em_dia(entidade, raiz, de_qualquer_jeito=True)
+        return
+    if ultima is None:
+        # A primeira vez neste processo conta o tempo a partir de agora.
+        _manifesto_refeito_em[str(pasta)] = agora
+    marca = entidade.entrega(raiz) / MANIFESTO_ATRASADO
+    marca.parent.mkdir(parents=True, exist_ok=True)
+    marca.touch()
+
+
+def manifesto_em_dia(entidade: Entidade, raiz: pathlib.Path, *,
+                     de_qualquer_jeito: bool = False) -> None:
+    """Refaz o manifesto se ele ficou para trás. É o que chama quem vai
+    ABRIR o manifesto (e a rodada diária, para ele não dormir atrasado)."""
+    marca = entidade.entrega(raiz) / MANIFESTO_ATRASADO
+    if not de_qualquer_jeito and not marca.exists():
+        return
+    reconstruir_manifesto(entidade, raiz)
+    marca.unlink(missing_ok=True)
+    _manifesto_refeito_em[str(entidade.pasta(raiz))] = time.monotonic()
