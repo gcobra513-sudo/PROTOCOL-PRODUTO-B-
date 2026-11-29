@@ -103,6 +103,30 @@ def _marca(protocolo: str) -> str:
     return f"{agora}-{protocolo}"
 
 
+#: O DOCUMENTO QUE O SINDICATO MANDOU TEM NOME PRÓPRIO: `<tipo>-s<N>.pdf`.
+#: É o nome que diz de quem é o arquivo, e não uma tabela ao lado, porque o
+#: cofre tem de saber disso sozinho: o reenvio da pessoa troca os documentos
+#: DELA, e o que o sindicato mandou continua onde está. (O tipo continua no
+#: começo do nome, que é por onde o resto do sistema o lê.)
+_DO_SINDICATO = re.compile(r"-s[0-9]{1,4}\.pdf\Z")
+
+
+def e_do_sindicato(nome: str) -> bool:
+    return bool(_DO_SINDICATO.search(nome))
+
+
+def nome_do_sindicato(tipo: str, indice: int) -> str:
+    return f"{tipo}-s{indice}.pdf"
+
+
+def _so_da_pessoa(arquivos) -> None:
+    """O envio da pessoa não grava com nome de documento do sindicato: ele
+    passaria a sobreviver aos reenvios dela, e a parecer de outra origem."""
+    for nome in arquivos:
+        if e_do_sindicato(nome):
+            raise Recusado(f"nome reservado ao sindicato: {nome!r}")
+
+
 # ----------------------------------------------------------------- disco
 
 
@@ -135,6 +159,7 @@ class NoDisco:
     def trocar(self, ent: Entidade, cpf: str, protocolo: str,
                arquivos: dict[str, bytes]) -> str:
         _conferir(ent, cpf, nomes=arquivos, protocolos=[protocolo])
+        _so_da_pessoa(arquivos)
         pasta = ent.pasta(self._raiz)
 
         # Montados de lado e trocados de uma vez.
@@ -153,14 +178,39 @@ class NoDisco:
         os.chmod(entrega, MODO_PASTA)
         destino = entrega / cpf
 
+        # O QUE O SINDICATO MANDOU ENTRA NA MONTAGEM ANTES DA TROCA, por
+        # ligação: em nenhum instante ele deixa de existir em algum lugar,
+        # e a troca da pasta continua sendo um movimento só.
+        do_sindicato, da_pessoa = [], []
+        if destino.is_dir():
+            for velho in sorted(destino.iterdir()):
+                (do_sindicato if e_do_sindicato(velho.name)
+                 else da_pessoa).append(velho.name)
+        for nome in do_sindicato:
+            try:
+                os.link(destino / nome, montagem / nome)
+            except OSError:
+                shutil.copy2(destino / nome, montagem / nome)
+
         substituiu = ""
-        if destino.exists():
+        if da_pessoa:
             guarda = self._historico(ent, cpf) / _marca(protocolo)
             guarda.parent.mkdir(parents=True, exist_ok=True)
             destino.replace(guarda)
+            montagem.replace(destino)
+            # No histórico fica o que a PESSOA tinha enviado.
+            for nome in do_sindicato:
+                (guarda / nome).unlink()
             substituiu = str(guarda.relative_to(pasta))
-
-        montagem.replace(destino)
+        elif destino.exists():
+            sai = pasta / PARCIAL / (protocolo + "-sai")
+            if sai.exists():
+                shutil.rmtree(sai)
+            destino.replace(sai)
+            montagem.replace(destino)
+            shutil.rmtree(sai)
+        else:
+            montagem.replace(destino)
         try:
             (pasta / PARCIAL).rmdir()
         except OSError:
@@ -283,8 +333,10 @@ class NoS3:
     def trocar(self, ent: Entidade, cpf: str, protocolo: str,
                arquivos: dict[str, bytes]) -> str:
         _conferir(ent, cpf, nomes=arquivos, protocolos=[protocolo])
+        _so_da_pessoa(arquivos)
         atual = self._atual(ent, cpf)
-        antigos = self._chaves(atual)
+        # Só o que a PESSOA enviou sai: o do sindicato fica onde está.
+        antigos = [c for c in self._chaves(atual) if not e_do_sindicato(c)]
 
         substituiu = ""
         if antigos:

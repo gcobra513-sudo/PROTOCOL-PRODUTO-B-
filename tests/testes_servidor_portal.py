@@ -3306,6 +3306,22 @@ def teste_o_documento_do_sindicato_nao_passa_por_cima_do_do_filiado():
     checa(len(list(pasta.iterdir())) == 2,
           f"reenviar o mesmo documento criou outra cópia: "
           f"{sorted(f.name for f in pasta.iterdir())}")
+    # AUDITORIA DE 29/11/2026: e o reenvio da PESSOA não leva o do sindicato
+    # para o histórico. O nome é o que diz de quem é o arquivo.
+    from servidor import cofre
+
+    checa(sorted(f.name for f in pasta.iterdir())
+          == ["sentenca-s1.pdf", "sentenca.pdf"],
+          f"nomes: {sorted(f.name for f in pasta.iterdir())}")
+    outro = types.SimpleNamespace(tipo="sentenca", corpo=b"OUTRA DO SINDICATO")
+    ingestao._gravar_documentos(ent, c.raiz, {CPF_DIGITOS: [outro]}, "")
+    checa((pasta / "sentenca-s2.pdf").is_file(), "a segunda do sindicato")
+    cofre.padrao(c.raiz).trocar(ent, CPF_DIGITOS, "p-reenvio",
+                                {"sentenca.pdf": b"NOVA DO FILIADO"})
+    checa(sorted(f.name for f in pasta.iterdir())
+          == ["sentenca-s1.pdf", "sentenca-s2.pdf", "sentenca.pdf"]
+          and (pasta / "sentenca-s1.pdf").read_bytes() == b"DO SINDICATO",
+          f"o reenvio levou o do sindicato: {sorted(f.name for f in pasta.iterdir())}")
     print("  ok     documento do sindicato não sobrescreve o do filiado")
 
 

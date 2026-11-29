@@ -110,6 +110,40 @@ def reenvio_troca_tudo_e_guarda_o_anterior(c, onde):
 
 
 @nos_dois
+def o_reenvio_da_pessoa_nao_leva_o_que_o_sindicato_mandou(c, onde):
+    """AUDITORIA DE 29/11/2026. O reenvio mandava a pasta INTEIRA para o
+    histórico — com a sentença que o sindicato tinha mandado. No banco ela
+    continuava na fila de conferência; o arquivo, ninguém mais abria."""
+    c.trocar(SIND, A, "p1", {"sentenca.pdf": b"da pessoa", "rg.pdf": b"rg"})
+    c.acrescentar(SIND, A, "sentenca-s1.pdf", b"do sindicato")
+    c.acrescentar(SIND, A, "certidao_transito-s1.pdf", b"certidao")
+    c.trocar(SIND, A, "p2", {"sentenca.pdf": b"nova"})
+    checa(c.nomes(SIND, A) == ["certidao_transito-s1.pdf", "sentenca-s1.pdf",
+                               "sentenca.pdf"],
+          f"[{onde}] o do sindicato fica, o rg antigo sai: {c.nomes(SIND, A)}")
+    checa(c.ler(SIND, A, "sentenca-s1.pdf") == b"do sindicato",
+          f"[{onde}] e fica inteiro")
+    checa(c.ler(SIND, A, "sentenca.pdf") == b"nova", f"[{onde}] vale o novo")
+    # No histórico vão só os DOIS da pessoa: o do sindicato não é cópia.
+    checa(c.contar(SIND, A) == {"entrega": 3, "historico": 2},
+          f"[{onde}] contagem: {c.contar(SIND, A)}")
+    # Quem só tem documento do sindicato e envia pela primeira vez: não
+    # substituiu nada DELE.
+    c.acrescentar(SIND, B, "sentenca-s1.pdf", b"x")
+    checa(c.trocar(SIND, B, "p9", {"rg.pdf": b"rg"}) == "",
+          f"[{onde}] primeiro envio da pessoa não tem anterior")
+    checa(c.nomes(SIND, B) == ["rg.pdf", "sentenca-s1.pdf"],
+          f"[{onde}] {c.nomes(SIND, B)}")
+    # E a pessoa não escreve com nome de documento do sindicato.
+    try:
+        c.trocar(SIND, B, "p10", {"sentenca-s1.pdf": b"falso"})
+        checa(False, f"[{onde}] o envio da pessoa gravou com nome do sindicato")
+    except cofre.Recusado:
+        pass
+    checa(c.ler(SIND, B, "sentenca-s1.pdf") == b"x", f"[{onde}] e nada mudou")
+
+
+@nos_dois
 def primeiro_envio_nao_substitui_nada(c, onde):
     checa(c.trocar(SIND, A, "p1", {"rg.pdf": b"x"}) == "",
           f"[{onde}] primeiro envio não tem anterior")
