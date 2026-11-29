@@ -37,7 +37,7 @@ from __future__ import annotations
 import contextlib
 import pathlib
 
-from . import (acervo, banco, conferencia, deposito, escritorios, fichas, rol,
+from . import (acervo, banco, conferencia, contas, deposito, escritorios, fichas, rol,
                substituidos,
                trocas, validacao)
 from . import cofre as cofres
@@ -124,6 +124,12 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
         achados.append(
             f"portão: {quantas} linha(s) de código/sessão ({marca})"
         )
+
+    # A CONTA COM SENHA. Mora na raiz, num arquivo que guarda o CPF só como
+    # marcador — a varredura de bytes não a acharia nunca.
+    if contas.ha_pelo_marcador(raiz, ent.apelido,
+                               portao.marcar_cpf(digitos)):
+        achados.append(f"conta: conta com senha, ou pedido de conta ({marca})")
 
     # OS LUGARES NOMEADOS. Dão o RÓTULO, que é o que o operador usa para
     # consertar. A varredura de bytes, adiante, é a rede — e ela PULA o que
@@ -353,6 +359,12 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
 
     # 2. O portão: revoga a sessão viva e esquece os marcadores.
     do_portao = portao.esquecer(ent.apelido, digitos)
+    # E A CONTA COM SENHA. Ela tem o e-mail da pessoa em claro e a senha
+    # dela; sem apagá-la, quem pediu para sair — ou quem tivesse a senha —
+    # entrava de novo e se recadastrava (auditoria de 29/11/2026). Pelo
+    # MARCADOR do portão: o apagamento não tem, nem precisa, do segredo.
+    da_conta = contas.esquecer_pelo_marcador(
+        raiz, ent.apelido, portao.marcar_cpf(digitos))
 
     # 3. O diário, que é a autoridade.
     redigidos = deposito.redigir_no_diario(ent, raiz, digitos)
@@ -381,6 +393,7 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
         "marcador": portao.marcar_cpf(digitos)[:12],
         "banco": do_banco,
         "portao": do_portao,
+        "conta": da_conta,
         "diario": redigidos,
         "arquivos": arquivos,
         "rol": saiu_do_rol,

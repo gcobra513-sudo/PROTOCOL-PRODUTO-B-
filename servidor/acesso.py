@@ -54,6 +54,8 @@ from .config import (
 from .validacao import so_digitos
 
 ARQUIVO = "acesso.sqlite3"
+#: Códigos ERRADOS por CPF por hora, somando todos os códigos emitidos.
+ERRADAS_POR_CPF_HORA = 15
 HORAS_DA_SESSAO = 4
 
 ESQUEMA = """
@@ -87,6 +89,16 @@ CREATE TABLE IF NOT EXISTS emissoes (
 CREATE INDEX IF NOT EXISTS ix_emissoes_origem
   ON emissoes (origem_hash, criado_em);
 
+-- CÓDIGOS ERRADOS, por CPF. Cinco erradas matam UM código; sem esta conta
+-- bastava pedir outro, e o teto por origem não segura quem troca de
+-- endereço a cada pedido (auditoria de 29/11/2026).
+CREATE TABLE IF NOT EXISTS erradas (
+  entidade      TEXT NOT NULL,
+  cpf_hash      TEXT NOT NULL,
+  criado_em     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_erradas ON erradas (entidade, cpf_hash, criado_em);
+
 CREATE TABLE IF NOT EXISTS conferencias (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   origem_hash   TEXT NOT NULL,
@@ -118,6 +130,15 @@ class Sessao:
     #: conta pode não ser verificada, e sessão de conta nunca é de gestor
     #: nem de escritório.
     por_conta: bool = False
+    #: A série da conta com que a sessão nasceu. A sessão é da CONTA, não do
+    #: CPF: conta trocada ou senha trocada, a série muda e esta deixa de
+    #: casar. Vazia nas sessões do código.
+    conta_serie: str = ""
+    #: O marcador do E-MAIL para onde foi o código que abriu a sessão. É o
+    #: que a sessão PROVA: o controle daquela caixa, e de nenhuma outra. Sem
+    #: isto, "esta pessoa é do escritório X" era lido num arquivo, e o
+    #: código podia ter ido para outro endereço.
+    destino_hash: str = ""
 
 
 def _agora() -> dt.datetime:
@@ -170,10 +191,14 @@ class Portao:
             # A coluna nasceu depois (29/11/2026). `CREATE TABLE IF NOT
             # EXISTS` não mexe em tabela que já existe, e um arquivo antigo
             # ficaria sem ela — toda sessão viraria erro.
-            colunas = {l[1] for l in cx.execute("PRAGMA table_info(sessoes)")}
-            if "por_conta" not in colunas:
-                cx.execute("ALTER TABLE sessoes ADD COLUMN por_conta "
-                           "INTEGER NOT NULL DEFAULT 0")
+            for tabela, coluna, tipo in (
+                    ("sessoes", "por_conta", "INTEGER NOT NULL DEFAULT 0"),
+                    ("sessoes", "conta_serie", "TEXT NOT NULL DEFAULT ''"),
+                    ("sessoes", "destino_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("codigos", "destino_hash", "TEXT NOT NULL DEFAULT ''")):
+                tem = {l[1] for l in cx.execute(f"PRAGMA table_info({tabela})")}
+                if coluna not in tem:
+                    cx.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
 
     def _conectar(self) -> sqlite3.Connection:
         cx = sqlite3.connect(self._caminho, timeout=10, isolation_level=None)
@@ -315,6 +340,7 @@ class Portao:
         dia = _iso(agora - dt.timedelta(days=1))
         cx.execute("DELETE FROM emissoes WHERE criado_em < ?", (hora,))
         cx.execute("DELETE FROM conferencias WHERE criado_em < ?", (hora,))
+        cx.execute("DELETE FROM erradas WHERE criado_em < ?", (hora,))
         cx.execute("DELETE FROM codigos WHERE expira_em < ?", (dia,))
         cx.execute("DELETE FROM sessoes WHERE expira_em < ?", (dia,))
 
@@ -349,8 +375,24 @@ class Portao:
                 cx.execute(
                     "INSERT INTO conferencias (origem_hash, criado_em) "
                     "VALUES (?, ?)", (origem_hash, _iso(agora)))
+            # AS ERRADAS SOMAM POR CPF, entre códigos. Queimar um código na
+            # quinta errada não zera a conta de quem está chutando: quinze
+            # erradas numa hora, e ninguém confere código para aquele CPF
+            # até a hora passar — nem com o código certo.
+            ja_erradas = self._contar(
+                cx,
+                "SELECT COUNT(*) FROM erradas WHERE entidade = ? AND "
+                "cpf_hash = ? AND criado_em >= ?",
+                (entidade, cpf_hash, _iso(agora - dt.timedelta(hours=1))),
+            )
+            if ja_erradas >= ERRADAS_POR_CPF_HORA:
+                cx.execute("COMMIT")
+                raise ExcessoDeTentativas(
+                    "código errado vezes demais para este CPF; tente de "
+                    "novo mais tarde"
+                )
             linha = cx.execute(
-                "SELECT id, codigo_hash, tentativas FROM codigos "
+                "SELECT id, codigo_hash, tentativas, destino_hash FROM codigos "
                 "WHERE entidade = ? AND cpf_hash = ? AND usado_em IS NULL "
                 "AND expira_em >= ? ORDER BY id DESC LIMIT 1",
                 (entidade, cpf_hash, _iso(agora)),
@@ -359,7 +401,11 @@ class Portao:
                 cx.execute("COMMIT")
                 raise CodigoInvalido("código inválido ou expirado")
 
-            ident, esperado, tentativas = linha
+            ident, esperado, tentativas, destino_hash = linha
+            if not hmac.compare_digest(esperado, self.marcar(codigo)):
+                cx.execute(
+                    "INSERT INTO erradas (entidade, cpf_hash, criado_em) "
+                    "VALUES (?, ?, ?)", (entidade, cpf_hash, _iso(agora)))
             if tentativas + 1 >= TENTATIVAS_DO_CODIGO and not hmac.compare_digest(
                 esperado, self.marcar(codigo)
             ):
@@ -389,14 +435,15 @@ class Portao:
             )
             cx.execute(
                 "INSERT INTO sessoes "
-                "(token_hash, entidade, cpf_hash, criado_em, expira_em) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "(token_hash, entidade, cpf_hash, criado_em, expira_em, "
+                "destino_hash) VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     self.marcar(token),
                     entidade,
                     cpf_hash,
                     _iso(agora),
                     _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)),
+                    destino_hash or "",
                 ),
             )
             cx.execute("COMMIT")
@@ -418,16 +465,33 @@ class Portao:
         ainda_nao_enviou = " AND usado_em IS NULL" if para_enviar else ""
         with self._conectar() as cx:
             linha = cx.execute(
-                "SELECT entidade, cpf_hash, por_conta FROM sessoes "
+                "SELECT entidade, cpf_hash, por_conta, conta_serie, "
+                "destino_hash FROM sessoes "
                 "WHERE token_hash = ? AND expira_em >= ?" + ainda_nao_enviou,
                 (self.marcar(token or ""), agora),
             ).fetchone()
         if linha is None:
             raise SessaoInvalida("sessão inválida ou expirada")
         return Sessao(entidade=linha[0], cpf_hash=linha[1],
-                      por_conta=bool(linha[2]))
+                      por_conta=bool(linha[2]), conta_serie=linha[3] or "",
+                      destino_hash=linha[4] or "")
 
-    def abrir_para(self, entidade: str, cpf: str) -> str:
+    def marcar_destino(self, email: str) -> str:
+        """O marcador de um e-mail de destino. Um jeito só de calcular."""
+        return self.marcar("destino|" + (email or "").strip().casefold())
+
+    def anotar_destino(self, entidade: str, cpf: str, codigo: str,
+                       destino: str) -> None:
+        """Anota PARA ONDE este código foi. Quem chama é a rota que o envia;
+        a sessão aberta com ele herda a anotação."""
+        with self._conectar() as cx:
+            cx.execute(
+                "UPDATE codigos SET destino_hash = ? WHERE entidade = ? AND "
+                "cpf_hash = ? AND codigo_hash = ? AND usado_em IS NULL",
+                (self.marcar_destino(destino), entidade,
+                 self.marcar_cpf(cpf), self.marcar(codigo)))
+
+    def abrir_para(self, entidade: str, cpf: str, serie: str = "") -> str:
         """Abre uma sessão para quem entrou com a SENHA da própria conta.
 
         Não confere nada: quem chama já conferiu a senha em `contas.py`. A
@@ -440,10 +504,11 @@ class Portao:
         with self._conectar() as cx:
             cx.execute(
                 "INSERT INTO sessoes (token_hash, entidade, cpf_hash, "
-                "criado_em, expira_em, por_conta) VALUES (?, ?, ?, ?, ?, 1)",
+                "criado_em, expira_em, por_conta, conta_serie) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?)",
                 (self.marcar(token), entidade, self.marcar_cpf(cpf),
                  _iso(agora),
-                 _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO))))
+                 _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)), serie))
         return token
 
     def encerrar_sessao(self, token: str) -> None:

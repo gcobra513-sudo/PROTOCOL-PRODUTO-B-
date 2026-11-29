@@ -516,6 +516,87 @@ def teste_na_hospedagem_que_poe_o_cliente_num_cabecalho_proprio():
     print("  ok     cabeçalho próprio da hospedagem, só quando declarado")
 
 
+def teste_seis_digitos_nao_se_adivinham_trocando_de_codigo():
+    """AUDITORIA DE 29/11/2026. Cinco erradas queimavam o código — e, com o
+    código queimado, o teto de três pedidos por hora deixava pedir outro. O
+    único freio que sobrava era por ORIGEM, que não segura quem troca de
+    endereço a cada pedido. As erradas agora somam POR CPF, entre códigos."""
+    from servidor import acesso
+
+    c = Cenario(limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    erradas, excesso = 0, False
+    for rodada in range(8):
+        certo = portao.emitir("demo-teste", CPF, f"endereco-{rodada}")
+        for _ in range(5):
+            try:
+                portao.conferir("demo-teste", CPF,
+                                "000000" if certo != "000000" else "111111",
+                                f"endereco-{rodada}")
+            except acesso.ExcessoDeTentativas as e:
+                if "para este CPF" in str(e):
+                    excesso = True
+                    break
+            except acesso.CodigoInvalido:
+                erradas += 1
+        if excesso:
+            # Trancado: nem o código CERTO passa até a hora virar.
+            certo = portao.emitir("demo-teste", CPF, "outro-endereco")
+            try:
+                portao.conferir("demo-teste", CPF, certo, "outro-endereco")
+                checa(False, "com o teto de erradas estourado, o código certo entrou")
+            except acesso.ExcessoDeTentativas:
+                pass
+            break
+    checa(excesso and erradas <= acesso.ERRADAS_POR_CPF_HORA,
+          f"{erradas} chutes numa hora para o mesmo CPF, excesso={excesso}")
+    print("  ok     códigos errados somam por CPF, entre códigos")
+
+
+def teste_enderecos_ipv6_vizinhos_sao_a_mesma_origem():
+    """AUDITORIA DE 29/11/2026. Quem tem IPv6 tem um bloco inteiro (um /64:
+    18 quintilhões de endereços). Contando por endereço, cada pedido vinha
+    de uma "origem" nova e o teto por origem nunca enchia."""
+    c = Cenario(limite_por_origem=3, cabecalho_do_cliente="Fly-Client-IP")
+    vistos = []
+    for i in range(5):
+        r = c.cliente.post("/api/acesso/codigo",
+                           json={"entidade": "demo-teste", "cpf": CPF},
+                           headers={"Fly-Client-IP": f"2001:db8:aa:bb::{i + 1}"})
+        vistos.append(r.status_code)
+    checa(vistos == [202, 202, 202, 429, 429],
+          f"endereços do mesmo bloco /64 contaram separado: {vistos}")
+    # Outro bloco é outra origem; e IPv4 continua por endereço.
+    r = c.cliente.post("/api/acesso/codigo", json={"entidade": "demo-teste", "cpf": CPF},
+                       headers={"Fly-Client-IP": "2001:db8:aa:cc::1"})
+    checa(r.status_code == 202, f"outro bloco /64: {r.status_code}")
+    from servidor.app import origem_normalizada
+    checa(origem_normalizada("203.0.113.7") == "203.0.113.7", "IPv4 fica como é")
+    checa(origem_normalizada("2001:DB8:AA:BB:1:2:3:4") == origem_normalizada("2001:db8:aa:bb::9"),
+          "o mesmo /64, escrito de outro jeito")
+    checa(origem_normalizada("não é endereço") == "não é endereço",
+          "o que não é endereço não quebra nada")
+    print("  ok     IPv6 conta pelo bloco /64")
+
+
+def teste_o_navegador_recebe_as_travas():
+    """AUDITORIA DE 29/11/2026. No Fly é este servidor que entrega as telas,
+    e não havia Content-Security-Policy nem HSTS: um script injetado um dia
+    leria o rascunho guardado no navegador e usaria a sessão do gestor."""
+    c = Cenario()
+    for rota in ("/saude", "/api/entidade/demo-teste"):
+        h = c.cliente.get(rota).headers
+        csp = h.get("content-security-policy", "")
+        for parte in ("default-src 'self'", "object-src 'none'", "base-uri 'none'",
+                      "frame-ancestors 'none'", "form-action 'self'"):
+            checa(parte in csp, f"{rota}: falta `{parte}` na política: {csp!r}")
+        checa("unsafe-inline" not in csp.split("style-src")[0] and "unsafe-eval" not in csp,
+              f"{rota}: a política deixa script solto: {csp!r}")
+        checa("max-age=" in h.get("strict-transport-security", ""),
+              f"{rota}: sem HSTS: {h.get('strict-transport-security')!r}")
+    print("  ok     CSP e HSTS em toda resposta")
+
+
 def teste_cadastro_exige_sessao():
     secao("cadastro sem sessão")
     c = Cenario()
@@ -842,6 +923,9 @@ TESTES = [
     teste_o_limite_por_origem_nao_e_escolhido_por_quem_pede,
     teste_atras_de_proxy_declarado_o_cabecalho_volta_a_valer,
     teste_na_hospedagem_que_poe_o_cliente_num_cabecalho_proprio,
+    teste_seis_digitos_nao_se_adivinham_trocando_de_codigo,
+    teste_enderecos_ipv6_vizinhos_sao_a_mesma_origem,
+    teste_o_navegador_recebe_as_travas,
     teste_cadastro_exige_sessao,
     teste_cpf_do_formulario_tem_que_bater_com_a_sessao,
     teste_arquivos_recusados,

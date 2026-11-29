@@ -148,7 +148,7 @@ def errar_a_senha_tranca_e_a_recusa_nao_conta_nada(c, raiz):
     for _ in range(contas.TENTATIVAS_DE_SENHA):
         recusa(contas.Recusa, lambda: c.entrar(ENT, A, "senha-errada-1", origem="o1"),
                "senha errada entrou")
-    # Trancada: nem a senha CERTA entra, e o erro diz que é excesso.
+    # Trancada PARA QUEM ERROU: dali, nem a senha certa entra.
     recusa(contas.Excesso, lambda: c.entrar(ENT, A, BOA, origem="o1"),
            "depois de tantas erradas, a certa ainda entrou")
     # Passado o tempo, volta.
@@ -290,6 +290,195 @@ def quem_pede_para_sair_some_daqui(c, raiz):
         sobrou = [r[0] for r in cx.execute("select email from contas")]
     checa(sobrou == ["bia@exemplo.invalid"], f"sobrou: {sobrou}")
     checa(c.esquecer(ENT, A) == 0, "apagar de novo é zero")
+
+
+# ---------------------------------------------------------------------
+# AUDITORIA DE 29/11/2026. Um revisor independente leu este módulo no dia em
+# que ele nasceu e achou dois jeitos de quem só sabe o CPF acabar dentro da
+# conta VERIFICADA de outra pessoa. Cada teste abaixo é um achado dele.
+# ---------------------------------------------------------------------
+
+@teste
+def a_conta_tem_uma_serie_e_ela_muda_quando_a_conta_e_trocada(c, raiz):
+    """A1. A sessão era amarrada ao CPF, não à CONTA. O intruso criava a
+    conta dele com o CPF da vítima e guardava a sessão; quando a vítima
+    criava a conta DELA e era verificada, a sessão do intruso passava a
+    valer como verificada. A conta agora tem uma série — nova a cada conta
+    — e é com ela que a sessão se compara."""
+    do_intruso = criar(c, email="intruso@exemplo.invalid", senha="senha-do-intruso")
+    checa(bool(do_intruso.serie), "a conta tem série")
+    checa(c.estado_pelo_marcador(ENT, c.marcador(A)) == (do_intruso.serie, False),
+          "a sessão pergunta pela série e pela verificação")
+    da_dona = criar(c, email="ana@exemplo.invalid")
+    checa(da_dona.serie and da_dona.serie != do_intruso.serie,
+          "conta nova, série nova: a sessão da conta antiga deixa de casar")
+    c.verificar(ENT, A, como="documento")
+    checa(c.de(ENT, A).serie == da_dona.serie,
+          "verificar NÃO troca a série: quem se verificou continua dentro")
+    # Trocar a senha troca a série: quem estava dentro com a senha velha sai.
+    _, codigo = c.pedir_troca_de_senha(ENT, A, origem="o1")
+    c.trocar_senha(ENT, A, codigo, "outra frase longa")
+    checa(c.de(ENT, A).serie != da_dona.serie, "senha nova, série nova")
+    checa(c.estado_pelo_marcador(ENT, c.marcador(B)) is None, "sem conta, None")
+
+
+@teste
+def o_codigo_de_troca_de_senha_morre_com_a_conta_para_a_qual_foi_pedido(c, raiz):
+    """A2. O intruso, com a conta dele no CPF da vítima, pedia "esqueci a
+    senha" e guardava o código. A vítima criava a conta dela, verificada. O
+    código antigo ainda valia — e trocava a senha da conta DELA."""
+    criar(c, email="intruso@exemplo.invalid", senha="senha-do-intruso")
+    _, codigo_do_intruso = c.pedir_troca_de_senha(ENT, A, origem="o9")
+    criar(c, email="ana@exemplo.invalid")
+    c.verificar(ENT, A, como="email_do_sindicato")
+    recusa(contas.Recusa,
+           lambda: c.trocar_senha(ENT, A, codigo_do_intruso, "senha nova do intruso"),
+           "o código pedido para a conta ANTIGA trocou a senha da conta nova")
+    checa(c.entrar(ENT, A, BOA, origem="o1").verificada, "a senha da dona continua valendo")
+
+
+@teste
+def verificar_pelo_email_so_vale_para_a_conta_daquele_email(c, raiz):
+    """B1. Confirmar e verificar eram dois passos soltos. Uma conta trocada
+    entre um e outro sairia verificada com o e-mail errado."""
+    criar(c, email="intruso@exemplo.invalid", senha="senha-do-intruso")
+    checa(c.verificar(ENT, A, como="email_do_sindicato",
+                      se_o_email_for="ana@exemplo.invalid") is False,
+          "verificou uma conta cujo e-mail não é o que provou")
+    checa(c.de(ENT, A).verificada is False, "continua não verificada")
+    criar(c, email="ana@exemplo.invalid")
+    checa(c.verificar(ENT, A, como="email_do_sindicato",
+                      se_o_email_for="ana@exemplo.invalid") is True, "a certa verifica")
+
+
+@teste
+def ninguem_tranca_outra_pessoa_fora_da_propria_conta(c, raiz):
+    """A5. Cinco senhas erradas trancavam A CONTA — para todo mundo, até
+    para a senha certa. Quem soubesse o CPF mantinha a pessoa do lado de
+    fora para sempre, com cinco pedidos a cada quinze minutos. A tranca
+    agora é de quem errou (a origem), não da conta."""
+    criar(c)
+    for _ in range(contas.TENTATIVAS_DE_SENHA):
+        recusa(contas.Recusa, lambda: c.entrar(ENT, A, "chute-de-terceiro", origem="atacante"), "")
+    recusa(contas.Excesso, lambda: c.entrar(ENT, A, BOA, origem="atacante"),
+           "a origem que errou cinco vezes continua tentando")
+    checa(c.entrar(ENT, A, BOA, origem="casa-da-dona").email,
+          "a dona, de outro lugar, entra com a senha certa")
+    # E A CONTA QUE NÃO EXISTE tranca do mesmo jeito: senão "cinco 401 e um
+    # 429" quer dizer "tem conta", e "seis 401" quer dizer "não tem".
+    vistos = []
+    for _ in range(contas.TENTATIVAS_DE_SENHA + 1):
+        try:
+            c.entrar(ENT, B, "qualquer-coisa-1", origem="curioso")
+            vistos.append("entrou")
+        except contas.Excesso:
+            vistos.append("excesso")
+        except contas.Recusa:
+            vistos.append("recusa")
+    checa(vistos == ["recusa"] * contas.TENTATIVAS_DE_SENHA + ["excesso"],
+          f"quem não tem conta responde igual a quem tem: {vistos}")
+
+
+@teste
+def criar_por_cima_de_verificada_custa_e_responde_como_qualquer_outro(c, raiz):
+    """A6. O pedido por cima de conta verificada era recusado ANTES de
+    contar a origem: depois de gastar a cota, só CPF com conta verificada
+    respondia sem "excesso" — uma consulta de quem tem conta, sem limite."""
+    criar(c)
+    c.verificar(ENT, A, como="documento")
+    for i in range(contas.PEDIDOS_POR_ORIGEM_HORA):
+        try:
+            c.pedir(ENT, A, f"x{i}@exemplo.invalid", "outra-senha-boa", origem="sonda")
+        except contas.Excesso:
+            checa(False, f"excesso cedo demais, no pedido {i}")
+        except contas.Recusa:
+            pass
+    recusa(contas.Excesso,
+           lambda: c.pedir(ENT, A, "y@exemplo.invalid", "outra-senha-boa", origem="sonda"),
+           "pedir por cima de verificada não gastava a cota da origem")
+
+
+@teste
+def trocar_senha_nao_serve_para_adivinhar_o_email_da_conta(c, raiz):
+    """A8. A regra "a senha não pode ser o seu e-mail" era conferida ANTES
+    do código — e respondia diferente quando o chute era o e-mail certo."""
+    criar(c)
+    def resposta(senha):
+        try:
+            c.trocar_senha(ENT, A, "000000", senha)
+        except Exception as e:  # noqa: BLE001
+            return type(e).__name__
+    checa(resposta("ana@exemplo.invalid") == resposta("bia@exemplo.invalid") == "Recusa",
+          "sem código válido, o chute certo do e-mail responde diferente")
+    # Com o código CERTO, senha fraca é recusada e o código NÃO é gasto.
+    _, codigo = c.pedir_troca_de_senha(ENT, A, origem="o1")
+    recusa(contas.SenhaFraca, lambda: c.trocar_senha(ENT, A, codigo, "curta"), "senha fraca passou")
+    c.trocar_senha(ENT, A, codigo, "outra frase longa")
+    checa(c.entrar(ENT, A, "outra frase longa", origem="o1").email, "o código não foi gasto pela recusa")
+
+
+@teste
+def o_esqueci_nao_e_maquina_de_mandar_email(c, raiz):
+    """A4. Sem teto por CPF, "esqueci a senha" mandava e-mail para a caixa
+    da pessoa quantas vezes um terceiro quisesse."""
+    criar(c)
+    enviados = sum(1 for i in range(contas.TROCAS_POR_CPF_HORA + 3)
+                   if c.pedir_troca_de_senha(ENT, A, origem=f"o{i}") is not None)
+    checa(enviados == contas.TROCAS_POR_CPF_HORA,
+          f"saíram {enviados} códigos de troca; o teto é {contas.TROCAS_POR_CPF_HORA}")
+
+
+@teste
+def codigo_de_seis_digitos_nao_se_adivinha_trocando_de_codigo(c, raiz):
+    """A4. Cinco erradas matavam o CÓDIGO, e bastava pedir outro: cinco
+    chutes por pedido, sem teto por CPF. Agora as erradas somam por CPF."""
+    criar(c)
+    erradas = 0
+    for i in range(10):
+        achado = c.pedir_troca_de_senha(ENT, A, origem=f"bot{i}")
+        if achado is None:
+            break
+        for _ in range(contas.TENTATIVAS_DO_CODIGO):
+            try:
+                c.trocar_senha(ENT, A, "000000" if achado[1] != "000000" else "111111",
+                               "senha nova do atacante")
+            except contas.Excesso:
+                break
+            except contas.Recusa:
+                erradas += 1
+    checa(erradas <= contas.ERRADAS_POR_CPF_HORA,
+          f"{erradas} chutes de código numa hora para o mesmo CPF")
+
+
+@teste
+def apagar_pelo_marcador_sem_precisar_do_segredo_em_claro(c, raiz):
+    """A3. O apagamento a pedido não apagava a conta: quem pediu para sair
+    continuava entrando com a senha. O apagamento só tem o MARCADOR do CPF
+    (o do portão) — e é com ele que apaga e confere."""
+    criar(c)
+    _, _codigo = c.pedir_troca_de_senha(ENT, A, origem="o1")
+    marca = c.marcador(A)
+    checa(contas.ha_pelo_marcador(raiz, ENT, marca) is True, "há")
+    checa(contas.esquecer_pelo_marcador(raiz, ENT, marca) >= 1, "apagou")
+    checa(contas.ha_pelo_marcador(raiz, ENT, marca) is False and c.de(ENT, A) is None,
+          "não há mais")
+    bruto = b"".join(p.read_bytes() for p in raiz.iterdir() if p.is_file())
+    checa(b"ana@exemplo.invalid" not in bruto, "o e-mail dela ficou no arquivo")
+    with tempfile.TemporaryDirectory() as vazio:
+        checa(contas.ha_pelo_marcador(pathlib.Path(vazio), ENT, marca) is False,
+              "sem arquivo de contas, não há — e não cria o arquivo")
+        checa(list(pathlib.Path(vazio).iterdir()) == [], "conferir criou arquivo")
+
+
+@teste
+def so_o_pedido_e_esquecido_nunca_a_conta(c, raiz):
+    """A11. Para "não guardar o pedido" de quem não é da base, apagava-se a
+    CONTA inteira daquele CPF."""
+    criar(c)
+    c.pedir(ENT, A, "outro@exemplo.invalid", "outra-senha-boa", origem="o2")
+    c.esquecer_pedido(ENT, A)
+    checa(c.de(ENT, A) is not None and c.entrar(ENT, A, BOA, origem="o1").email,
+          "esquecer o pedido levou a conta junto")
 
 
 def main() -> int:

@@ -48,9 +48,24 @@ PAUSA = 10          # o `Crawl-Delay` do robots.txt do portal
 TETO = 30 * 1024 * 1024   # o arquivo tem ~2,6 MB; 30 é folga, não convite
 
 
+class _SoNoPortal(urllib.request.HTTPRedirectHandler):
+    """Redirecionamento só para o PRÓPRIO portal do STJ, em https. O endereço
+    inicial é conferido contra uma forma fechada; sem isto, um
+    redirecionamento levaria este servidor a baixar de qualquer lugar."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://dadosabertos.web.stj.jus.br/"):
+            raise urllib.error.URLError(
+                "o portal do STJ redirecionou para fora dele; não segui")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_ABRIDOR = urllib.request.build_opener(_SoNoPortal)
+
+
 def baixar(endereco: str) -> bytes:
     pedido = urllib.request.Request(endereco, headers={"User-Agent": QUEM_SOMOS})
-    with urllib.request.urlopen(pedido, timeout=90) as resposta:  # noqa: S310
+    with _ABRIDOR.open(pedido, timeout=90) as resposta:
         corpo = resposta.read(TETO + 1)
     if len(corpo) > TETO:
         raise tribunais.FonteIlegivel(

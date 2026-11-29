@@ -28,3 +28,15 @@ dist/
 # Artefato do tsc: muda a cada compilação e sujava a árvore em todo build.
 portal/tsconfig.tsbuildinfo
 docs/material/*.pdf
+
+# SEGREDOS: o repositório é público. Um `protocol.env` preenchido ao lado do
+# exemplo, ou uma chave baixada para a pasta, entrariam num `git add .` — e
+# segredo empurrado só sai trocando o segredo.
+.env
+.env.*
+*.env
+!*.env.exemplo
+*.pem
+*.key
+*.p12
+*.pfx

@@ -70,10 +70,46 @@ class PapelNaoAssumido(RuntimeError):
     """O papel da aplicação não pegou. Nenhuma consulta roda sem ele."""
 
 
+_LOCAIS = frozenset({"", "localhost", "127.0.0.1", "::1"})
+_FRACOS = frozenset({"disable", "allow", "prefer"})
+
+
+def parametros_de_conexao(url: str) -> dict:
+    """O que se acrescenta à URL ao conectar.
+
+    BANCO DE FORA DA MÁQUINA É CIFRADO, SEMPRE. O padrão da biblioteca é
+    "cifra se der" — com alguém no caminho a conexão cai para texto puro sem
+    avisar, levando o dado de todo mundo e a senha do banco. Quem não
+    declarou nada ganha `require`; quem declarou um modo fraco não sobe; quem
+    declarou um mais forte (`verify-full`) fica com ele.
+
+    E TODA CONEXÃO TEM PRAZO: sem ele, um banco travado prende quem pediu —
+    e, com pedidos bastantes, o servidor inteiro.
+    """
+    from psycopg.conninfo import conninfo_to_dict
+
+    declarado = conninfo_to_dict(url)
+    extra: dict = {}
+    if "connect_timeout" not in declarado:
+        extra["connect_timeout"] = 10
+    maquina = str(declarado.get("host") or "")
+    local = maquina in _LOCAIS or maquina.startswith("/")
+    if not local:
+        modo = str(declarado.get("sslmode") or "")
+        if modo in _FRACOS:
+            raise ValueError(
+                f"sslmode={modo} não serve para um banco fora desta máquina: "
+                "use require ou verify-full")
+        if not modo:
+            extra["sslmode"] = "require"
+    return extra
+
+
 def _conectar(url: str):
     import psycopg
 
-    return psycopg.connect(url, autocommit=False)
+    return psycopg.connect(url, autocommit=False,
+                           **parametros_de_conexao(url))
 
 
 def _assumir_papel(cur) -> None:

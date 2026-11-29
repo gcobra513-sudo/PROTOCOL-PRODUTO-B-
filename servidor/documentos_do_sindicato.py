@@ -47,7 +47,12 @@ PELO_TEXTO = "cpf_no_texto"
 
 #: Teto do que um zip pode descompactar. Arquivo pequeno que vira gigabytes
 #: derruba o servidor, e o zip vem de fora.
-TETO_TOTAL = 2 * 1024 * 1024 * 1024
+#:
+#: 200 MB, E NÃO 2 GB. O conteúdo descompactado fica em MEMÓRIA, e a
+#: máquina de produção tem 1 GB. O envio inteiro aceita no máximo 60 MB, e
+#: PDF quase não comprime: o que vira muito mais que isso ao abrir não é
+#: lote de sindicato (auditoria de 29/11/2026).
+TETO_TOTAL = 200 * 1024 * 1024
 #: Teto por arquivo, igual ao do portal.
 TETO_ARQUIVO = 25 * 1024 * 1024
 #: Teto de ENTRADAS. `infolist()` monta um objeto por entrada antes de
