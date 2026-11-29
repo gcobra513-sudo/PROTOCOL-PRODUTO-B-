@@ -24,6 +24,7 @@ O QUE ESTES TESTES FIXAM:
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -359,7 +360,8 @@ def a_fonte_de_exemplo_e_declaradamente_ficticia():
     tribunal de mentira, com o nome que o catálogo fictício usa."""
     checa("FICTÍCIO" in tribunais.DE_EXEMPLO, "o nome diz que é fictício")
     checa(tribunais.tem_fonte(tribunais.DE_EXEMPLO) and tribunais.tem_fonte("STJ")
-          and not tribunais.tem_fonte("STF")
+          and tribunais.tem_fonte("STF")           # desde 29/11/2026
+          and not tribunais.tem_fonte("TST")
           and not tribunais.tem_fonte("Tribunal Qualquer"), "quem tem fonte")
     lido = tribunais.TemaLido(tribunais.DE_EXEMPLO, "9002", "julgado",
                               "Mérito Julgado", "2026-11-16", "2026-11-27",
@@ -515,6 +517,77 @@ def os_assuntos_do_arquivo_sao_lidos():
         b'"S1";"";"";""', b'"S1";"10219- Servidor P\xc3\xbablico Civil";"";""')
     checa(tribunais.ler_stj(corpo)[0].assuntos == "10219- Servidor Público Civil",
           f"assuntos: {tribunais.ler_stj(corpo)[0].assuntos!r}")
+
+
+# ---------------------------------------------------------------------
+# O STF. A fonte é a página "todos os temas" do portal dele, uma tabela só
+# com os mil e quinhentos temas de repercussão geral. A amostra em
+# `tests/dados/` é um recorte REAL dessa página, de 29/11/2026: seis linhas,
+# com o cabeçalho como veio.
+# ---------------------------------------------------------------------
+
+def _amostra_do_stf() -> bytes:
+    return (pathlib.Path(__file__).parent / "dados"
+            / "stf_todostemas_amostra.html").read_bytes()
+
+
+@teste
+def le_a_pagina_do_stf_como_ela_vem():
+    temas = {t.numero: t for t in tribunais.ler_stf(_amostra_do_stf(), minimo=1)}
+    checa(sorted(temas, key=int) == ["1", "2", "681", "1503", "1504"]
+          or len(temas) == 5, f"temas lidos: {sorted(temas, key=int)}")
+    um = temas["1"]
+    checa(um.tribunal == "STF" and um.situacao == "transitado"
+          and um.situacao_no_tribunal == "Trânsito em Julgado"
+          and um.afetado_em == "2013-03-21" and um.julgado_em == "2013-03-21",
+          f"o tema 1: {um}")
+    checa(um.questao.startswith("Base de cálculo do PIS e da COFINS sobre a importação")
+          and "Recurso extraordinário em que se discute" in um.questao
+          and "DIREITO TRIBUTÁRIO" in um.assuntos and "<" not in um.assuntos,
+          f"título, descrição e assuntos: {um.questao[:80]!r} / {um.assuntos[:60]!r}")
+    # A página dá a DATA da tese, e não o texto: não se inventa um.
+    checa(um.tese == "", f"tese que a página não traz: {um.tese!r}")
+    checa(temas["2"].afetado_em == "2007-12-12" and temas["2"].julgado_em == "2008-06-12",
+          f"o tema 2: {temas['2']}")
+    # SEM REPERCUSSÃO GERAL não é "decidido": o STF disse que NÃO julga. Uma
+    # tela que mostrasse "julgado no STF" ali mandaria gente ajuizar no vazio.
+    sem = temas["681"]
+    checa(sem.situacao == "outra" and "Não há repercussão geral" in sem.situacao_no_tribunal
+          and sem.julgado_em == "", f"o tema sem repercussão geral: {sem}")
+    novo = temas["1504"]
+    checa(novo.situacao == "em_julgamento" and novo.julgado_em == "" and novo.afetado_em == "",
+          f"o tema em julgamento: {novo}")
+
+
+@teste
+def a_pagina_do_stf_que_mudou_de_forma_e_recusada():
+    boa = _amostra_do_stf().decode("utf-8")
+    for estragada, por_que in (
+        ("<html><body>manutenção</body></html>", "sem a tabela"),
+        (boa.replace("Situação Atual", "Status"), "o cabeçalho mudou"),
+        (boa.replace("21/03/2013", "2013-21-03"), "a data mudou de formato"),
+        (re.sub(r">\s*0001\s*<", ">sem número<", boa, count=1),
+         "linha sem número de tema"),
+    ):
+        try:
+            tribunais.ler_stf(estragada.encode(), minimo=1)
+            checa(False, f"leu a página estragada ({por_que})")
+        except tribunais.FonteIlegivel:
+            pass
+    # E A PÁGINA PELA METADE: mil e quinhentos temas viram cinco, e o resto
+    # apareceria como "sumiu do tribunal".
+    try:
+        tribunais.ler_stf(_amostra_do_stf())
+        checa(False, "aceitou uma página com cinco temas como se fosse a inteira")
+    except tribunais.FonteIlegivel:
+        pass
+    # Situação que não conhecemos: "outra", com a palavra do tribunal.
+    nova = tribunais.ler_stf(boa.replace("<strong>Em julgamento</strong>",
+                                         "<strong>Sobrestado por decisão</strong>").encode(), minimo=1)
+    t = [x for x in nova if x.numero == "1504"][0]
+    checa(t.situacao == "outra" and t.situacao_no_tribunal == "Sobrestado por decisão",
+          f"situação desconhecida virou palpite: {t}")
+    checa(tribunais.tem_fonte("STF"), "o STF não consta entre os tribunais com fonte")
 
 
 def main() -> int:

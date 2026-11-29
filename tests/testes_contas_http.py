@@ -442,6 +442,36 @@ def o_relogio_nao_conta_quem_e_filiado():
 
 
 @teste
+def o_gestor_e_avisado_de_que_ha_gente_esperando_e_nao_a_cada_documento():
+    """A fila de identidades só anda se o gestor souber dela. Ele recebe um
+    e-mail quando alguém entra na fila — UM por dia, sem nome nem CPF: quem
+    cria contas em série não transforma isso num jeito de encher a caixa
+    dele."""
+    from servidor import remetente
+
+    cliente, entidade, _ = sindicato()
+    idos = []
+    original = remetente.ParaArquivo.enviar_mensagem
+    remetente.ParaArquivo.enviar_mensagem = (
+        lambda self, destino, assunto, corpo: idos.append((destino, assunto, corpo)))
+    try:
+        _, c1 = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
+        _mandar_identidade(cliente, c1.json()["token"], te._pdf(["RG"]))
+        checa([d for d, _a, _c in idos] == ["gestor@exemplo.org"],
+              f"o gestor não foi avisado: {[d for d, _a, _c in idos]}")
+        texto = " ".join(idos[0][1:])
+        checa(SEM_EMAIL not in texto and "SEM EMAIL" not in texto
+              and "meu@exemplo.invalid" not in texto and "1 pessoa" in texto,
+              f"o aviso leva dado da pessoa, ou não diz quantas: {texto[:200]}")
+        _mandar_identidade(cliente, c1.json()["token"], te._pdf(["RG de novo"]))
+        _, c2 = criar(cliente, entidade, COM_EMAIL, "intruso@exemplo.invalid")
+        _mandar_identidade(cliente, c2.json()["token"], te._pdf(["OUTRO"]))
+        checa(len(idos) == 1, f"um aviso por dia, e saíram {len(idos)}")
+    finally:
+        remetente.ParaArquivo.enviar_mensagem = original
+
+
+@teste
 def sessao_de_conta_nunca_e_gestor():
     cliente, entidade, _ = sindicato()
     # O gestor também é filiado, cria a conta dele — e ela é VERIFICADA

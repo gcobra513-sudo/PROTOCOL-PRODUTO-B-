@@ -211,6 +211,125 @@ def ler_stj(corpo: bytes) -> list[TemaLido]:
     return list(temas.values())
 
 
+# ---------------------------------------------------------------- o STF
+#
+# A FONTE é a página "todos os temas" do portal do STF: UMA tabela com os
+# temas de repercussão geral, uma linha por tema. Uma leitura por dia, um
+# pedido só. (O `robots.txt` do portal só fecha `/processos`.)
+#
+# O QUE A PÁGINA NÃO DÁ é o TEXTO da tese — só a data. Então `tese` fica
+# vazia: o que se sabe do STF é a situação e as datas, e é isso que a tela
+# diz. Não se põe título no lugar de tese.
+
+PAGINA_DO_STF = ("https://portal.stf.jus.br/jurisprudenciaRepercussao/"
+                 "todostemas.asp")
+
+_SITUACOES_DO_STF = {
+    "em julgamento": "em_julgamento",
+    "analisada preliminar de repercussão geral": "afetado",
+    "acórdão de repercussão geral publicado": "afetado",
+    "mérito julgado": "julgado",
+    "acórdão de mérito publicado": "julgado",
+    "trânsito em julgado": "transitado",
+    "cancelado": "cancelado",
+}
+_CABECALHO_DO_STF = ("Tema", "Título", "Leading Case", "Relator",
+                     "Situação Atual", "Tese / Data Tese")
+#: Menos temas que isto é página pela metade (são mais de 1.500).
+MINIMO_DO_STF = 1000
+
+_ETIQUETA = re.compile(r"<[^>]+>")
+_DIA = re.compile(r"\b(\d{2})/(\d{2})/(\d{4})\b")
+
+
+def _texto(pedaco: str) -> str:
+    import html
+
+    limpo = _ETIQUETA.sub(" ", pedaco.replace("<br>", " | "))
+    return re.sub(r"\s+", " ", html.unescape(limpo)).strip()
+
+
+def _dia(pedaco: str, numero: str, campo: str) -> str:
+    """A primeira data dd/mm/aaaa do pedaço, em AAAA-MM-DD; vazio se não há."""
+    texto = _texto(pedaco)
+    achada = _DIA.search(texto)
+    if achada is None:
+        if re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2}\b", texto):
+            raise FonteIlegivel(
+                f"tema {numero}: {campo} não está em dd/mm/aaaa — o formato "
+                "da página mudou")
+        return ""
+    dia, mes, ano = achada.groups()
+    return f"{ano}-{mes}-{dia}"
+
+
+def ler_stf(corpo: bytes, *, minimo: int = MINIMO_DO_STF) -> list[TemaLido]:
+    """Os temas de repercussão geral, da página que o STF publica."""
+    import html
+
+    pagina = corpo.decode("utf-8", "replace")
+    inicio = pagina.find('id="listagem-repercussao-geral"')
+    if inicio < 0:
+        raise FonteIlegivel("a página do STF veio sem a tabela dos temas")
+    tabela = pagina[inicio:]
+    cabecalho = tuple(_texto(c) for c in
+                      re.findall(r"<th[^>]*>(.*?)</th>", tabela, flags=re.S))
+    if cabecalho[:6] != _CABECALHO_DO_STF:
+        raise FonteIlegivel(
+            f"as colunas da tabela do STF mudaram: {list(cabecalho[:6])}")
+    miolo = tabela[tabela.find("<tbody"):]
+    temas: dict[str, TemaLido] = {}
+    for linha in re.findall(r"<tr>(.*?)</tr>", miolo, flags=re.S):
+        celulas = re.findall(r"<td>(.*?)</td>", linha, flags=re.S)
+        if len(celulas) != 6:
+            raise FonteIlegivel(
+                f"linha da tabela do STF com {len(celulas)} colunas")
+        numero = _texto(celulas[0]).lstrip("0")
+        if not numero.isdigit():
+            raise FonteIlegivel(
+                f"linha da tabela do STF sem número de tema: "
+                f"{_texto(celulas[0])[:40]!r}")
+        dicas = [html.unescape(d) for d in
+                 re.findall(r'data-bs-toggle="tooltip" title="([^"]*)"',
+                            celulas[1])]
+        titulo = _texto(re.split(r"<p\b", celulas[1], maxsplit=1)[0])
+        descricao = _texto(dicas[0]) if dicas else ""
+        assuntos = _texto(dicas[1]) if len(dicas) > 1 else ""
+
+        situacao_bruta = re.search(
+            r'<span[^>]*data-bs-toggle="tooltip"[^>]*>\s*<strong>(.*?)</strong>',
+            celulas[4], flags=re.S)
+        if situacao_bruta is None:
+            raise FonteIlegivel(f"tema {numero}: a situação não veio")
+        palavra = _texto(situacao_bruta.group(1))
+        situacao = _SITUACOES_DO_STF.get(palavra.casefold(), "outra")
+        antes_da_situacao = celulas[4][:situacao_bruta.start()]
+        reconhecida = _texto(antes_da_situacao)
+        afetado = _dia(antes_da_situacao, numero, "a data da repercussão geral")
+        julgado = _dia(celulas[5], numero, "a data da tese")
+
+        # SEM REPERCUSSÃO GERAL: o STF decidiu que NÃO julga a questão. Não
+        # é tema "decidido" no sentido que interessa aqui, e marcá-lo assim
+        # faria a tela dizer "julgado no STF" de uma tese que não existe.
+        if reconhecida.casefold().startswith("não há repercussão geral"):
+            situacao, afetado, julgado = "outra", "", ""
+            palavra = f"Não há repercussão geral ({palavra})"
+
+        if numero in temas:
+            raise FonteIlegivel(f"o tema {numero} aparece duas vezes")
+        temas[numero] = TemaLido(
+            tribunal="STF", numero=numero, situacao=situacao,
+            situacao_no_tribunal=palavra, afetado_em=afetado,
+            julgado_em=julgado, publicado_em="",
+            questao=" — ".join(x for x in (titulo, descricao) if x),
+            tese="", assuntos=assuntos)
+    if len(temas) < minimo:
+        raise FonteIlegivel(
+            f"a página do STF veio com {len(temas)} tema(s), e são mais de "
+            f"{minimo}: leitura pela metade não substitui a inteira")
+    return list(temas.values())
+
+
 def mudancas(antes: list[TemaLido] | None,
              depois: list[TemaLido]) -> list[Mudanca]:
     """O que mudou da leitura anterior para esta. Sem anterior, nada."""
@@ -417,7 +536,7 @@ def mais_recente(leituras: list[list[TemaLido]]) -> list[TemaLido]:
 DE_EXEMPLO = "Tribunal de Exemplo (FICTÍCIO)"
 
 #: Os tribunais de que há fonte que um programa possa ler.
-COM_FONTE = frozenset({"STJ", DE_EXEMPLO})
+COM_FONTE = frozenset({"STJ", "STF", DE_EXEMPLO})
 
 #: O nome do tribunal vira nome de arquivo, e nome por extenso não serve
 #: para isso.

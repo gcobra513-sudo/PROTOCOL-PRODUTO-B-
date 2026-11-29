@@ -88,6 +88,18 @@ def ler_do_stj() -> tuple[list[tribunais.TemaLido], str]:
     return escolhida, next(e for t, e in leituras if t is escolhida)
 
 
+def ler_do_stf() -> tuple[list[tribunais.TemaLido], str]:
+    """Os temas de repercussão geral: UMA página, um pedido."""
+    return (tribunais.ler_stf(baixar(tribunais.PAGINA_DO_STF)),
+            tribunais.PAGINA_DO_STF)
+
+
+#: Cada tribunal e quem o lê. Um não espera o outro: o STF fora do ar não
+#: impede a leitura do STJ, e vice-versa.
+LEITORES = (("STJ", "temas repetitivos", ler_do_stj),
+            ("STF", "temas de repercussão geral", ler_do_stf))
+
+
 def temas_do_catalogo(pasta: pathlib.Path) -> list[dict]:
     """O que os catálogos declaram, lido direto do TOML — sem homologação,
     sem regra: aqui só interessa tribunal, número e o que ele diz do tema."""
@@ -122,50 +134,62 @@ def main() -> int:
     args = p.parse_args()
     raiz = pathlib.Path(args.raiz)
 
-    anterior = tribunais.carregar(raiz, "STJ")
     agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-    if not args.de_novo and not tribunais.precisa_ler(raiz, "STJ", agora=agora):
-        # UMA LEITURA POR DIA. Com cem sindicatos, o agendador chama isto
-        # cem vezes; só a primeira bate na porta do tribunal.
-        print(f"STJ: já lido em {anterior.lido_em}; nada a fazer agora.")
-        return 0
-    try:
-        temas, fonte = ler_do_stj()
-    except (tribunais.FonteIlegivel, urllib.error.URLError, OSError) as e:
-        print(f"NÃO LI O STJ: {e}", file=sys.stderr)
-        if anterior:
-            print(f"A leitura de {anterior.lido_em} continua valendo.",
-                  file=sys.stderr)
+    falhou = False
+    lidos: list[tribunais.TemaLido] = []
+    for tribunal, o_que, ler in LEITORES:
+        anterior = tribunais.carregar(raiz, tribunal)
+        if not args.de_novo and not tribunais.precisa_ler(raiz, tribunal,
+                                                          agora=agora):
+            # UMA LEITURA POR DIA. Com cem sindicatos, o agendador chama
+            # isto cem vezes; só a primeira bate na porta do tribunal.
+            print(f"{tribunal}: já lido em {anterior.lido_em}; nada a fazer agora.")
+            lidos += anterior.temas
+            continue
+        try:
+            temas, fonte = ler()
+        except (tribunais.FonteIlegivel, urllib.error.URLError, OSError) as e:
+            print(f"NÃO LI O {tribunal}: {e}", file=sys.stderr)
+            if anterior:
+                print(f"A leitura de {anterior.lido_em} continua valendo.",
+                      file=sys.stderr)
+                lidos += anterior.temas
+            falhou = True
+            continue
+
+        mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
+        tribunais.guardar(raiz, tribunal, temas, lido_em=agora, fonte=fonte)
+        # O DIA EM QUE VIMOS cada mudança: o tribunal às vezes julga e só
+        # preenche a data depois, e o radar precisa saber que foi nesta
+        # semana.
+        tribunais.registrar_mudancas(raiz, tribunal, mudou, visto_em=agora)
+        lidos += temas
+
+        print(f"{tribunal}: {len(temas)} {o_que} lidos de {fonte}")
+        if anterior is None:
+            print("Primeira leitura: guardada. As mudanças aparecem a partir da próxima.")
+        elif not mudou:
+            print(f"Nada mudou desde a leitura de {anterior.lido_em}.")
+        else:
+            print(f"{len(mudou)} mudança(s) desde {anterior.lido_em}:")
+            for m in mudou:
+                quando = f" em {m.data}" if m.data else ""
+                print(f"  - Tema {m.numero} {ROTULOS.get(m.evento, m.evento)}{quando}"
+                      f" — situação no {tribunal}: {m.tema.situacao_no_tribunal}")
+        time.sleep(PAUSA)
+
+    if not lidos:
         return 1
-
-    mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
-    tribunais.guardar(raiz, "STJ", temas, lido_em=agora, fonte=fonte)
-    # O DIA EM QUE VIMOS cada mudança: o STJ às vezes julga e só preenche a
-    # data depois, e o radar precisa saber que foi nesta semana.
-    tribunais.registrar_mudancas(raiz, "STJ", mudou, visto_em=agora)
-
-    print(f"STJ: {len(temas)} temas repetitivos lidos de {fonte}")
-    if anterior is None:
-        print("Primeira leitura: guardada. As mudanças aparecem a partir da próxima.")
-    elif not mudou:
-        print(f"Nada mudou desde a leitura de {anterior.lido_em}.")
-    else:
-        print(f"{len(mudou)} mudança(s) desde {anterior.lido_em}:")
-        for m in mudou:
-            quando = f" em {m.data}" if m.data else ""
-            print(f"  - Tema {m.numero} {ROTULOS.get(m.evento, m.evento)}{quando}"
-                  f" — situação no STJ: {m.tema.situacao_no_tribunal}")
-
     achados = tribunais.confrontar(temas_do_catalogo(pathlib.Path(args.catalogos)),
-                                   temas)
+                                   lidos)
     if achados:
-        print(f"\nO CATÁLOGO E O STJ NÃO DIZEM A MESMA COISA em {len(achados)} tema(s):")
+        print(f"\nO CATÁLOGO E OS TRIBUNAIS NÃO DIZEM A MESMA COISA em {len(achados)} tema(s):")
         for a in achados:
             print(f"  - {a.tribunal}, Tema {a.tema}: {a.frase}")
         print("Nada foi alterado no catálogo: quem confere e muda é gente.")
     else:
-        print("\nO catálogo e o STJ dizem a mesma coisa nos temas acompanhados.")
-    return 0
+        print("\nO catálogo e os tribunais dizem a mesma coisa nos temas acompanhados.")
+    return 1 if falhou else 0
 
 
 if __name__ == "__main__":
