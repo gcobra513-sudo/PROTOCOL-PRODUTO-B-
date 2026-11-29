@@ -432,7 +432,7 @@ export function App() {
     >
       <div
         className={
-          tela === "painel" || DO_ESCRITORIO.includes(tela)
+          tela === "painel" || tela === "parceiros" || DO_ESCRITORIO.includes(tela)
             ? "mx-auto max-w-5xl space-y-6"
             : "mx-auto max-w-3xl space-y-6"
         }
@@ -525,8 +525,11 @@ export function App() {
           <Escritorio key={token} entidade={apelido} token={token}
                       secao={tela} onIr={irPara}
                       onToken={entrou} onSessaoMorta={sessaoMorta} />
-        ) : tela === "painel" ? (
+        ) : tela === "painel" || tela === "parceiros" ? (
+          // A MESMA PORTA para as duas telas do sindicato: é o painel quem
+          // confere que quem entrou é gestor.
           <Painel key={token} entidade={apelido} token={token}
+                  secao={tela}
                   onToken={entrou} onSessaoMorta={sessaoMorta}
                   onSair={() => encerrar()} />
         ) : recibo?.a_espera ? (

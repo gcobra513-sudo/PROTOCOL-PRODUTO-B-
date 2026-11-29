@@ -502,6 +502,8 @@ export async function verCompletude(
  */
 export const TELAS = [
   "cadastro", "area", "acoes", "processos", "atendimento", "painel",
+  // Do sindicato: os escritórios que ele contratou.
+  "parceiros",
   // As quatro do escritório contratado: início, tribunais, casos, sindicatos.
   "escritorio", "tribunais", "casos", "sindicatos",
 ] as const;
@@ -632,6 +634,8 @@ export interface EscritorioDoSindicato {
   pendentes: number;
   completos: number;
   parados: number;
+  /** Quem entra por ele. O `id` aponta a pessoa sem carregar o CPF. */
+  pessoas?: { id: string; cpf: string; email: string }[];
 }
 
 export interface AcaoATriar {
@@ -801,6 +805,13 @@ const ent = (apelido: string) => `/api/entidade/${encodeURIComponent(apelido)}`;
 export const verEscritorios = (apelido: string, token: string) =>
   comSessao<VisaoDosEscritorios>(
     `${ent(apelido)}/escritorios`, token, "não foi possível abrir os escritórios",
+  );
+
+/** O sindicato mantém os escritórios parceiros: incluir, pessoas, ações,
+ *  retirar. `corpo.ato` diz qual. */
+export const manterEscritorios = (apelido: string, token: string, corpo: Record<string, unknown>) =>
+  comSessao<{ id?: string; devolvidos?: number; completos?: number }>(
+    `${ent(apelido)}/escritorios`, token, "não foi possível gravar", corpo,
   );
 
 /** As teses acompanhadas para um sindicato — para a diretoria dele. */

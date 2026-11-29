@@ -81,6 +81,7 @@ import { Conversa } from "../componentes/Conversa";
 import { Historico } from "../componentes/Historico";
 import { Novidades, Teses } from "../componentes/Teses";
 import { ProtoNoTopo } from "../componentes/ProtoNoTopo";
+import { Parceiros } from "./Parceiros";
 import { Portao } from "./Portao";
 
 function Numero({
@@ -1777,11 +1778,14 @@ function Escritorios({
 export function Painel({
   entidade,
   token,
+  secao = "painel",
   onToken,
   onSessaoMorta,
   onSair,
 }: {
   entidade: string;
+  /** "parceiros" mostra a lista de escritórios no lugar das abas. */
+  secao?: "painel" | "parceiros";
   /** A sessão é do `App`, e vale em todas as áreas: vazio = ninguém entrou. */
   token: string;
   onToken: (token: string, cpf: string) => void;
@@ -1902,6 +1906,8 @@ export function Painel({
     e.preventDefault();
     irPara(destino, ancora.slice(1));
   }
+
+  if (secao === "parceiros") return <Parceiros entidade={entidade} token={token} />;
 
   // NO TELEFONE, O QUE FICA ACIMA DAS ABAS SÓ APARECE NO RESUMO. Medido em
   // 28/11/2026 num iPhone: quem tocava em "Filiados" via a mesma tela e meia

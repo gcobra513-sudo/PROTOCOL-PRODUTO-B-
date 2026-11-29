@@ -22,8 +22,7 @@ import {
   Scale,
   ShieldCheck,
   UserRound,
-  X,
-} from "lucide-react";
+  X, Handshake } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import type { Tela } from "../lib/envio";
@@ -169,6 +168,9 @@ export function Casca({
           <Item href={link("painel")} atual={tela === "painel"} onIr={ir("painel")} icone={<LayoutDashboard className={classeDoIcone} aria-hidden="true" />}>
             Painel do sindicato
           </Item>
+          <Item href={link("parceiros")} atual={tela === "parceiros"} onIr={ir("parceiros")} icone={<Handshake className={classeDoIcone} aria-hidden="true" />}>
+            Escritórios parceiros
+          </Item>
         </Grupo>
       ) : null}
       {comServidor && grupos.escritorio ? (
@@ -183,7 +185,7 @@ export function Casca({
             Casos
           </Item>
           <Item href={link("sindicatos")} atual={tela === "sindicatos"} onIr={ir("sindicatos")} icone={<Building2 className={classeDoIcone} aria-hidden="true" />}>
-            Meus sindicatos
+            Sindicatos parceiros
           </Item>
         </Grupo>
       ) : null}
