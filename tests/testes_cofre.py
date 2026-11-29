@@ -144,6 +144,41 @@ def o_reenvio_da_pessoa_nao_leva_o_que_o_sindicato_mandou(c, onde):
 
 
 @nos_dois
+def o_que_espera_a_verificacao_fica_a_parte(c, onde):
+    """AUDITORIA DE 29/11/2026. O envio de uma conta que ainda não provou
+    ser a pessoa não entra na pasta DELA: fica à espera, onde ninguém que
+    lê a pasta o encontra."""
+    c.trocar(SIND, A, "p1", {"sentenca.pdf": b"da pessoa"})
+    c.guardar_a_espera(SIND, A, {"sentenca.pdf": b"de quem?", "rg.pdf": b"rg"})
+    checa(c.nomes(SIND, A) == ["sentenca.pdf"]
+          and c.ler(SIND, A, "sentenca.pdf") == b"da pessoa",
+          f"[{onde}] o que espera não aparece na pasta: {c.nomes(SIND, A)}")
+    checa(c.a_espera(SIND, A) == {"sentenca.pdf": b"de quem?", "rg.pdf": b"rg"},
+          f"[{onde}] e é lido de volta")
+    checa(c.contar(SIND, A) == {"entrega": 1, "espera": 2},
+          f"[{onde}] a contagem enxerga: {c.contar(SIND, A)}")
+    # Mandar de novo TROCA o que esperava — não há histórico de espera.
+    c.guardar_a_espera(SIND, A, {"rg.pdf": b"outro"})
+    checa(c.a_espera(SIND, A) == {"rg.pdf": b"outro"}, f"[{onde}] troca inteira")
+    checa(c.a_espera(SIND, B) == {} and c.a_espera(ent("sind-c"), A) == {},
+          f"[{onde}] de mais ninguém")
+    checa(c.soltar_a_espera(SIND, A) == 1 and c.a_espera(SIND, A) == {}
+          and c.contar(SIND, A) == {"entrega": 1},
+          f"[{onde}] soltar leva só o que esperava: {c.contar(SIND, A)}")
+    # O APAGAMENTO LEVA o que espera, junto com o resto.
+    c.guardar_a_espera(SIND, B, {"rg.pdf": b"x"})
+    checa(c.apagar(SIND, B, []) == 1 and c.contar(SIND, B) == {},
+          f"[{onde}] apagar não deixa o que esperava: {c.contar(SIND, B)}")
+    # E a espera recusa o que a pasta recusa.
+    for ruim in ({"../x.pdf": b"x"}, {"sentenca-s1.pdf": b"x"}):
+        try:
+            c.guardar_a_espera(SIND, A, ruim)
+            checa(False, f"[{onde}] a espera aceitou {list(ruim)}")
+        except cofre.Recusado:
+            pass
+
+
+@nos_dois
 def primeiro_envio_nao_substitui_nada(c, onde):
     checa(c.trocar(SIND, A, "p1", {"rg.pdf": b"x"}) == "",
           f"[{onde}] primeiro envio não tem anterior")

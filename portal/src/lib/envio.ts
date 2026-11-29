@@ -192,14 +192,23 @@ export async function trocarASenha(
  *  recusa é o servidor, e ele recusa de qualquer jeito. */
 export async function estadoDaConta(
   token: string,
-): Promise<{ conta: boolean; verificada: boolean } | null> {
+): Promise<{
+  conta: boolean;
+  verificada: boolean;
+  /** O que a própria pessoa enviou e ainda espera a verificação. */
+  enviado: { quando: string; arquivos: string[] } | null;
+} | null> {
   try {
     const r = await fetch(`${BASE}/api/conta/estado`, {
       headers: { authorization: `Bearer ${token}` },
     });
     if (!r.ok) return null;
     const d = await r.json();
-    return { conta: d.conta === true, verificada: d.verificada === true };
+    const enviado =
+      d.enviado && Array.isArray(d.enviado.arquivos)
+        ? { quando: String(d.enviado.quando ?? ""), arquivos: d.enviado.arquivos.map(String) }
+        : null;
+    return { conta: d.conta === true, verificada: d.verificada === true, enviado };
   } catch {
     return null;
   }
@@ -253,6 +262,9 @@ export interface Recibo {
   /** Os arquivos que a máquina não leu (scanner, foto) e uma pessoa vai
    *  ler. Ausente em servidor antigo: aí é lista vazia, não erro. */
   aguardando_leitura?: string[];
+  /** O envio veio de conta ainda não verificada: está guardado, sem
+   *  protocolo, e só entra no cadastro quando a identidade for provada. */
+  a_espera?: boolean;
 }
 
 /**

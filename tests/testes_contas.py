@@ -292,6 +292,53 @@ def quem_pede_para_sair_some_daqui(c, raiz):
     checa(c.esquecer(ENT, A) == 0, "apagar de novo é zero")
 
 
+@teste
+def o_envio_de_quem_nao_provou_ser_a_pessoa_espera_com_o_email_de_quem_enviou(c, raiz):
+    """AUDITORIA DE 29/11/2026. O primeiro envio de uma conta não verificada
+    entrava como cadastro DA PESSOA. Agora espera — e o que o amarra a quem
+    enviou é o E-MAIL daquela conta: só a verificação de uma conta com o
+    mesmo e-mail o libera."""
+    recusa(contas.Recusa, lambda: c.guardar_envio(ENT, A, '{"x":1}', []),
+           "guardou envio de quem não tem conta")
+    criar(c, email="intruso@exemplo.invalid")
+    c.guardar_envio(ENT, A, '{"x":1}', ["rg.pdf"])
+    e = c.envio_a_espera(ENT, "000.009.100-66")
+    checa(e is not None and e.email == "intruso@exemplo.invalid"
+          and e.linha == '{"x":1}' and e.aguardando == ["rg.pdf"] and e.quando,
+          f"o envio: {e}")
+    checa(c.envio_a_espera(ENT, B) is None and c.envio_a_espera("sind-b", A) is None,
+          "de mais ninguém")
+    # Mandar de novo troca.
+    c.guardar_envio(ENT, A, '{"x":2}', [])
+    checa(c.envio_a_espera(ENT, A).linha == '{"x":2}', "o segundo troca o primeiro")
+    # Trocar a senha é a MESMA conta: o envio continua esperando.
+    c.trocar_senha(ENT, A, c.pedir_troca_de_senha(ENT, A, origem="o1")[1],
+                   "outra frase bem comprida")
+    checa(c.envio_a_espera(ENT, A) is not None, "trocar a senha jogou o envio fora")
+    # A DONA cria a conta dela, com outro e-mail: o envio do intruso morre.
+    criar(c, email="ana@exemplo.invalid")
+    checa(c.envio_a_espera(ENT, A) is None,
+          "o envio de uma conta sobreviveu à troca por outra, de outro e-mail")
+    # A MESMA pessoa recriando a conta (mesmo e-mail): o envio dela fica.
+    c.guardar_envio(ENT, A, '{"x":3}', [])
+    criar(c, email="ana@exemplo.invalid")
+    checa(c.envio_a_espera(ENT, A).linha == '{"x":3}', "mesmo e-mail: fica")
+    checa(c.soltar_envio(ENT, A) is True and c.envio_a_espera(ENT, A) is None
+          and c.soltar_envio(ENT, A) is False, "soltar")
+    # E O APAGAMENTO LEVA, e a medição enxerga.
+    c.guardar_envio(ENT, A, '{"nome":"FULANA (CADASTRO DE EXEMPLO)"}', [])
+    marca = c.marcador(A)
+    with sqlite3.connect(raiz / contas.ARQUIVO) as cx:
+        cx.execute("DELETE FROM contas")
+    checa(contas.ha_pelo_marcador(raiz, ENT, marca),
+          "a medição não enxerga o envio que espera")
+    contas.esquecer_pelo_marcador(raiz, ENT, marca)
+    checa(c.envio_a_espera(ENT, A) is None
+          and not contas.ha_pelo_marcador(raiz, ENT, marca), "apagado")
+    bruto = b"".join(p.read_bytes() for p in raiz.iterdir() if p.is_file())
+    checa(b"FULANA (CADASTRO" not in bruto, "a linha apagada ainda está no arquivo")
+
+
 # ---------------------------------------------------------------------
 # AUDITORIA DE 29/11/2026. Um revisor independente leu este módulo no dia em
 # que ele nasceu e achou dois jeitos de quem só sabe o CPF acabar dentro da

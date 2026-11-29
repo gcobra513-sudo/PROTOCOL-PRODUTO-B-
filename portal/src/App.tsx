@@ -169,6 +169,7 @@ export function App() {
   // que o sindicato sabe sobre a pessoa; a tela pergunta antes, para mostrar
   // o que falta em vez de quatro recusas.
   const [semVerificar, setSemVerificar] = useState(false);
+  const [jaEnviou, setJaEnviou] = useState(0);
   const [rascunho, setRascunho] = useState<Rascunho>(RASCUNHO_VAZIO);
   const [recibo, setRecibo] = useState<api.Recibo | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -276,7 +277,9 @@ export function App() {
     }
     let vale = true;
     void api.estadoDaConta(token).then((e) => {
-      if (vale) setSemVerificar(e !== null && e.conta && !e.verificada);
+      if (!vale) return;
+      setSemVerificar(e !== null && e.conta && !e.verificada);
+      setJaEnviou(e?.enviado?.arquivos.length ?? 0);
     });
     void api.verPapeis(token).then((p) => {
       if (!vale) return;
@@ -467,7 +470,7 @@ export function App() {
         ) : semVerificar && ["area", "acoes", "processos", "atendimento"].includes(tela) ? (
           // ANTES das áreas do filiado: a conta ainda não verificada vê o
           // que falta, em vez de quatro telas recusadas pelo servidor.
-          <ContaNaoVerificada onEnviar={() => irPara("cadastro")} />
+          <ContaNaoVerificada jaEnviou={jaEnviou} onEnviar={() => irPara("cadastro")} />
         ) : tela === "acoes" ? (
           // `key={token}`: outra sessão é outra pessoa, e a área recomeça do
           // zero. Sem isso, o que a anterior viu ficaria na memória da área
@@ -501,6 +504,23 @@ export function App() {
           <Painel key={token} entidade={apelido} token={token}
                   onToken={entrou} onSessaoMorta={sessaoMorta}
                   onSair={() => encerrar()} />
+        ) : recibo?.a_espera ? (
+          // CONTA AINDA NÃO VERIFICADA: recebido e guardado, mas não é
+          // cadastro. Dizer "cadastro enviado" aqui seria prometer uma
+          // resposta que não vem enquanto a identidade não for provada.
+          <div className="space-y-5">
+            <Aviso tom="bom">
+              <span className="block font-medium">Recebemos os seus documentos.</span>
+              <span className="mt-1 block text-sm">
+                {Object.keys(recibo.arquivos).length} arquivo(s), guardados com segurança.
+              </span>
+            </Aviso>
+            <Aviso tom="neutro">
+              <strong>Falta verificar a sua identidade.</strong> Até lá eles ficam guardados e
+              ainda não entram no seu cadastro no sindicato — é o que impede outra pessoa de
+              enviar documentos no seu nome.
+            </Aviso>
+          </div>
         ) : recibo ? (
           <div className="space-y-5">
             <Aviso tom="bom">

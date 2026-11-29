@@ -57,6 +57,10 @@ _PROTOCOLO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z")
 ENTREGA = "entrega"
 HISTORICO = "historico"
 PARCIAL = ".parcial"
+#: O envio de uma conta que ainda não provou ser a pessoa. Fica FORA da
+#: pasta dela: nada que lê a pasta (o sindicato, o escritório, a leitura dos
+#: documentos) o encontra, e é o lugar, não uma marca, que garante isso.
+ESPERA = "espera"
 
 MODO_PASTA = 0o700
 MODO_ARQUIVO = 0o600
@@ -224,11 +228,46 @@ class NoDisco:
         destino.mkdir(parents=True, exist_ok=True)
         (destino / nome).write_bytes(corpo)
 
+    def _espera(self, ent: Entidade, cpf: str) -> pathlib.Path:
+        return ent.pasta(self._raiz) / ESPERA / cpf
+
+    def guardar_a_espera(self, ent: Entidade, cpf: str,
+                         arquivos: dict[str, bytes]) -> None:
+        _conferir(ent, cpf, nomes=arquivos)
+        _so_da_pessoa(arquivos)
+        alvo = self._espera(ent, cpf)
+        if alvo.exists():
+            shutil.rmtree(alvo)
+        alvo.mkdir(parents=True)
+        os.chmod(alvo.parent, MODO_PASTA)
+        os.chmod(alvo, MODO_PASTA)
+        for nome, corpo in arquivos.items():
+            (alvo / nome).write_bytes(corpo)
+            os.chmod(alvo / nome, MODO_ARQUIVO)
+
+    def a_espera(self, ent: Entidade, cpf: str) -> dict[str, bytes]:
+        _conferir(ent, cpf)
+        alvo = self._espera(ent, cpf)
+        if not alvo.is_dir():
+            return {}
+        return {a.name: a.read_bytes() for a in sorted(alvo.glob("*.pdf"))
+                if a.is_file() and _NOME.match(a.name)}
+
+    def soltar_a_espera(self, ent: Entidade, cpf: str) -> int:
+        _conferir(ent, cpf)
+        alvo = self._espera(ent, cpf)
+        if not alvo.is_dir():
+            return 0
+        foram = sum(1 for f in alvo.rglob("*") if f.is_file())
+        shutil.rmtree(alvo)
+        return foram
+
     def contar(self, ent: Entidade, cpf: str) -> dict[str, int]:
         _conferir(ent, cpf)
         achado = {}
         for rotulo, alvo in ((ENTREGA, self._atual(ent, cpf)),
-                             (HISTORICO, self._historico(ent, cpf))):
+                             (HISTORICO, self._historico(ent, cpf)),
+                             (ESPERA, self._espera(ent, cpf))):
             if alvo.is_dir():
                 n = sum(1 for f in alvo.rglob("*") if f.is_file())
                 if n:
@@ -239,7 +278,8 @@ class NoDisco:
         protocolos = list(protocolos)
         _conferir(ent, cpf, protocolos=protocolos)
         pasta = ent.pasta(self._raiz)
-        alvos = [self._atual(ent, cpf), self._historico(ent, cpf)]
+        alvos = [self._atual(ent, cpf), self._historico(ent, cpf),
+                 self._espera(ent, cpf)]
         # A ÁREA DE MONTAGEM é indexada por protocolo: um envio que caiu
         # entre montar e trocar deixa o documento ali.
         alvos += [pasta / PARCIAL / p for p in protocolos]
@@ -257,7 +297,8 @@ class NoDisco:
         _conferir(ent, "00000000000")
         pasta = ent.pasta(self._raiz)
         foram = 0
-        for alvo in (pasta / ENTREGA, pasta / HISTORICO, pasta / PARCIAL):
+        for alvo in (pasta / ENTREGA, pasta / HISTORICO, pasta / PARCIAL,
+                     pasta / ESPERA):
             if alvo.is_dir():
                 # O manifesto mora em `entrega/` e não é documento de ninguém.
                 foram += sum(1 for f in alvo.rglob("*.pdf") if f.is_file())
@@ -360,13 +401,46 @@ class NoS3:
         _conferir(ent, cpf, nomes=[nome])
         self._gravar(self._atual(ent, cpf) + nome, corpo)
 
+    def _espera(self, ent: Entidade, cpf: str) -> str:
+        return self._da_pessoa(ent, cpf) + ESPERA + "/"
+
+    def guardar_a_espera(self, ent: Entidade, cpf: str,
+                         arquivos: dict[str, bytes]) -> None:
+        _conferir(ent, cpf, nomes=arquivos)
+        _so_da_pessoa(arquivos)
+        prefixo = self._espera(ent, cpf)
+        for chave in self._chaves(prefixo):
+            self._s3.delete_object(Bucket=self._balde, Key=chave)
+        for nome, corpo in arquivos.items():
+            self._gravar(prefixo + nome, corpo)
+
+    def a_espera(self, ent: Entidade, cpf: str) -> dict[str, bytes]:
+        _conferir(ent, cpf)
+        prefixo = self._espera(ent, cpf)
+        achado = {}
+        for chave in sorted(self._chaves(prefixo)):
+            nome = chave[len(prefixo):]
+            if _NOME.match(nome):
+                achado[nome] = self._s3.get_object(
+                    Bucket=self._balde, Key=chave)["Body"].read()
+        return achado
+
+    def soltar_a_espera(self, ent: Entidade, cpf: str) -> int:
+        _conferir(ent, cpf)
+        chaves = self._chaves(self._espera(ent, cpf))
+        for chave in chaves:
+            self._s3.delete_object(Bucket=self._balde, Key=chave)
+        return len(chaves)
+
     def contar(self, ent: Entidade, cpf: str) -> dict[str, int]:
         _conferir(ent, cpf)
         base = self._da_pessoa(ent, cpf)
         achado: dict[str, int] = {}
         for chave in self._chaves(base):
             resto = chave[len(base):]
-            rotulo = ENTREGA if resto.startswith("atual/") else HISTORICO
+            rotulo = (ENTREGA if resto.startswith("atual/")
+                      else ESPERA if resto.startswith(ESPERA + "/")
+                      else HISTORICO)
             achado[rotulo] = achado.get(rotulo, 0) + 1
         return achado
 
