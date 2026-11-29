@@ -179,6 +179,26 @@ def o_que_espera_a_verificacao_fica_a_parte(c, onde):
 
 
 @nos_dois
+def o_documento_de_identidade_fica_a_parte_e_some_quando_decidido(c, onde):
+    c.trocar(SIND, A, "p1", {"sentenca.pdf": b"da pessoa"})
+    checa(c.identidade(SIND, A) is None, f"[{onde}] sem documento, nada")
+    c.guardar_identidade(SIND, A, b"rg 1")
+    c.guardar_identidade(SIND, A, b"rg 2")
+    checa(c.identidade(SIND, A) == b"rg 2", f"[{onde}] vale o último")
+    checa(c.nomes(SIND, A) == ["sentenca.pdf"] and c.a_espera(SIND, A) == {},
+          f"[{onde}] não aparece na pasta nem na espera")
+    checa(c.contar(SIND, A) == {"entrega": 1, "identidade": 1},
+          f"[{onde}] a contagem enxerga: {c.contar(SIND, A)}")
+    checa(c.identidade(SIND, B) is None and c.identidade(ent("sind-c"), A) is None,
+          f"[{onde}] de mais ninguém")
+    checa(c.soltar_identidade(SIND, A) == 1 and c.identidade(SIND, A) is None
+          and c.soltar_identidade(SIND, A) == 0, f"[{onde}] soltar")
+    c.guardar_identidade(SIND, B, b"x")
+    checa(c.apagar(SIND, B, []) == 1 and c.contar(SIND, B) == {},
+          f"[{onde}] o apagamento leva: {c.contar(SIND, B)}")
+
+
+@nos_dois
 def primeiro_envio_nao_substitui_nada(c, onde):
     checa(c.trocar(SIND, A, "p1", {"rg.pdf": b"x"}) == "",
           f"[{onde}] primeiro envio não tem anterior")

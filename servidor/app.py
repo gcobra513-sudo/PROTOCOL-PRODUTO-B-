@@ -53,6 +53,7 @@ from nucleo import entendimentos, leitura, motor, panorama
 from nucleo import dito, participacao, pendencia, teses
 
 from . import cofre as cofres
+from . import pdf_isolado
 from . import contas as contas_
 from . import documentos_do_sindicato as lote
 from . import (
@@ -69,6 +70,7 @@ from . import (
     deposito,
     entidades,
     escritorios,
+    identidade,
     ingestao,
     remetente,
     rol,
@@ -1148,7 +1150,186 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             if envio is not None:
                 estado["enviado"] = {"quando": envio.quando,
                                      "arquivos": envio.arquivos}
+            pedido_dela = contas.identidade_pelo_marcador(
+                sessao.entidade, sessao.cpf_hash)
+            if pedido_dela is not None:
+                estado["identidade"] = {"situacao": pedido_dela.situacao}
+                if pedido_dela.motivo:
+                    estado["identidade"]["motivo"] = pedido_dela.motivo
         return estado
+
+    # ------------------------------------- a verificação por documento
+    #
+    # A PESSOA MANDA O DOCUMENTO; A MÁQUINA LÊ E APONTA; UMA PESSOA DO
+    # SINDICATO CONFERE. A máquina não verifica ninguém: um PDF com o CPF
+    # certo escrito qualquer um faz. E "nada nominal sai sem homologação
+    # humana" — dizer "esta conta é desta pessoa" é o ato mais nominal que
+    # há aqui. Quem confere é o gestor, que já é quem conhece o filiado.
+
+    #: Como cada motivo da recusa é dito à pessoa.
+    _MOTIVO_DITO = {
+        "ilegivel": "não deu para ler o documento.",
+        "outra_pessoa": "o documento não é do titular deste CPF.",
+        "nao_e_documento": "o arquivo não é um documento de identidade.",
+    }
+
+    def _nomes_da_base(ent: entidades.Entidade) -> dict[str, str]:
+        """CPF (só dígitos) -> nome que o sindicato tem."""
+        nomes: dict[str, str] = {}
+        if cfg.tem_banco:
+            for r in banco.base(cfg.banco_url, ent.apelido):
+                linha = r.get("linha") or {}
+                digitos = conta.so_digitos(linha.get("cpf") or "")
+                if digitos:
+                    nomes[digitos] = str(linha.get("nome_completo") or "")
+        for digitos in ingestao.cpfs_da_base(
+                "", ent.apelido, ent.pasta(cfg.raiz)):
+            nomes.setdefault(digitos, "")
+        return nomes
+
+    @app.post("/api/conta/identidade")
+    async def mandar_identidade(pedido: Request,
+                                arquivo: UploadFile = File(...)) -> dict:
+        sessao = _sessao_de(pedido, aceita_nao_verificada=True)
+        if not sessao.por_conta or _e_verificada(sessao):
+            raise _problema(409, "esta conta já está verificada")
+        corpo = await _ler_limitado(arquivo, LIMITE_ARQUIVO_BYTES)
+        return await run_in_threadpool(_guardar_identidade, pedido, corpo)
+
+    def _guardar_identidade(pedido: Request, corpo: bytes) -> dict:
+        sessao = _sessao_de(pedido, aceita_nao_verificada=True)
+        ent = _entidade(sessao.entidade)
+        if not corpo or not validacao.parece_pdf(corpo):
+            raise _problema(422, "envie o documento em PDF, ou tire uma foto "
+                                 "dele por esta página")
+        aberto = pdf_isolado.abrir(corpo)
+        if not aberto.abre:
+            raise _problema(422, "não conseguimos abrir o arquivo. Ele pode "
+                                 "estar corrompido ou protegido por senha.")
+        # A SESSÃO SÓ TEM O MARCADOR DO CPF: o CPF é o de quem, na base,
+        # tem este marcador. (Quem saiu da base não tem o que verificar.)
+        nomes = _nomes_da_base(ent)
+        dele = next((c for c in nomes
+                     if portao.marcar_cpf(c) == sessao.cpf_hash), None)
+        if dele is None:
+            raise _problema(401, "sessão inválida ou expirada")
+        leitura = identidade.ler(aberto.texto, dele, nomes[dele])
+        with deposito.travada(ent.pasta(cfg.raiz),
+                              deposito.TRAVA_DO_APAGAMENTO):
+            # A SESSÃO DE NOVO, com o apagamento parado: quem pediu para
+            # sair enquanto o arquivo subia não deixa documento para trás.
+            _sessao_de(pedido, aceita_nao_verificada=True)
+            try:
+                contas.pedir_identidade(ent.apelido, dele, leitura)
+            except contas_.Recusa:
+                raise _problema(409, "esta conta já está verificada") from None
+            cofres.padrao(cfg.raiz).guardar_identidade(ent, dele, corpo)
+        _auditar(ent, "pedir_verificacao", quem_hash=sessao.cpf_hash)
+        return {"situacao": "esperando"}
+
+    def _pedido_de_identidade(ent: entidades.Entidade, marcador: str):
+        """(CPF, pedido) do marcador — ou 404, igual para "não existe" e
+        "não é deste sindicato"."""
+        nao_ha = _problema(404, "este pedido não está mais na fila")
+        if not re.fullmatch(r"[0-9a-f]{16,128}", marcador or ""):
+            raise nao_ha
+        pedido_dela = contas.identidade_pelo_marcador(ent.apelido, marcador)
+        if pedido_dela is None or pedido_dela.situacao != "esperando":
+            raise nao_ha
+        dele = next((c for c in _nomes_da_base(ent)
+                     if portao.marcar_cpf(c) == marcador), None)
+        if dele is None:
+            raise nao_ha
+        return dele, pedido_dela
+
+    @app.get("/api/entidade/{apelido}/identidades")
+    def fila_de_identidades(apelido: str, pedido: Request) -> dict:
+        """Quem mandou documento e espera a conferência. NOME, nunca CPF: o
+        `id` é o marcador, que só serve para apontar a linha."""
+        ent = _gestor_de(apelido, pedido)
+        esperando = contas.identidades_esperando(ent.apelido)
+        if not esperando:
+            return {"esperando": []}
+        nomes = _nomes_da_base(ent)
+        por_marcador = {portao.marcar_cpf(c): n for c, n in nomes.items()}
+        return {"esperando": [
+            {"id": p.cpf_hash, "nome": por_marcador[p.cpf_hash] or "(sem nome)",
+             "quando": p.quando, "leitura": p.leitura}
+            for p in esperando if p.cpf_hash in por_marcador
+        ]}
+
+    @app.post("/api/entidade/{apelido}/identidades/ver")
+    def ver_identidade(apelido: str, pedido: Request,
+                       corpo: dict = Body(default_factory=dict)) -> Response:
+        ent = _gestor_de(apelido, pedido)
+        dele, _ = _pedido_de_identidade(ent, str(corpo.get("id") or ""))
+        documento = cofres.padrao(cfg.raiz).identidade(ent, dele)
+        if documento is None:
+            raise _problema(404, "este pedido não está mais na fila")
+        _auditar(ent, "ver_identidade",
+                 quem_hash=_sessao_de(pedido).cpf_hash,
+                 alvo_hash=portao.marcar_cpf(dele))
+        return Response(
+            content=documento, media_type="application/pdf",
+            headers={
+                "Content-Disposition": 'inline; filename="documento.pdf"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            })
+
+    @app.post("/api/entidade/{apelido}/identidades/decidir")
+    def decidir_identidade(apelido: str, pedido: Request,
+                           corpo: dict = Body(default_factory=dict)) -> dict:
+        ent = _gestor_de(apelido, pedido)
+        decisao = str(corpo.get("decisao") or "")
+        motivo = str(corpo.get("motivo") or "")
+        if decisao not in ("confere", "nao_confere") or (
+                decisao == "nao_confere"
+                and motivo not in contas_.MOTIVOS_DA_RECUSA):
+            raise _problema(422, "decisão fora da lista")
+        dele, pedido_dela = _pedido_de_identidade(
+            ent, str(corpo.get("id") or ""))
+        quem = _sessao_de(pedido).cpf_hash
+        guarda = cofres.padrao(cfg.raiz)
+        with deposito.travada(ent.pasta(cfg.raiz),
+                              deposito.TRAVA_DO_APAGAMENTO):
+            if decisao == "confere":
+                feito = contas.aceitar_identidade(ent.apelido,
+                                                  pedido_dela.cpf_hash)
+            else:
+                feito = contas.recusar_identidade(
+                    ent.apelido, pedido_dela.cpf_hash, motivo)
+            # DECIDIDO, O DOCUMENTO SAI: não se guarda RG de quem já foi
+            # conferido, nem de quem foi recusado.
+            guarda.soltar_identidade(ent, dele)
+        if not feito:
+            raise _problema(404, "este pedido não está mais na fila")
+        _auditar(ent, "conferir_identidade" if decisao == "confere"
+                 else "recusar_identidade",
+                 quem_hash=quem, alvo_hash=portao.marcar_cpf(dele))
+        verificada = decisao == "confere"
+        if verificada:
+            da_conta = contas.de(ent.apelido, dele)
+            if da_conta is not None:
+                _liberar_o_que_esperava(ent, dele, da_conta)
+        # A PESSOA É AVISADA no e-mail da conta — o do pedido, que é o de
+        # quem mandou o documento. Falha de envio não desfaz a decisão.
+        try:
+            correio.enviar_mensagem(
+                pedido_dela.email,
+                f"{ent.nome}: sua identidade foi "
+                + ("verificada" if verificada else "conferida"),
+                ("Sua identidade foi verificada. Você já pode ver as suas "
+                 "ações e os seus processos no portal."
+                 if verificada else
+                 "Não foi possível verificar a sua identidade com o "
+                 "documento enviado: "
+                 + _MOTIVO_DITO[motivo]
+                 + " Entre no portal e envie o documento de novo."))
+        except Exception as falha:  # noqa: BLE001
+            log.error("aviso da verificação não saiu ent=%s: %s",
+                      ent.apelido, type(falha).__name__)
+        return {"verificada": verificada}
 
     @app.post("/api/conta/esqueci")
     def esqueci_a_senha(corpo: dict, pedido: Request) -> JSONResponse:

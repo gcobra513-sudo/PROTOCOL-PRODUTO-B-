@@ -18,6 +18,7 @@ import { useState } from "react";
 import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
 import { problemasDaSenha, SENHA_MINIMA } from "../lib/conta";
 import * as api from "../lib/envio";
+import { ehImagemAceita, fotoParaPdf } from "../lib/foto";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
 import { Portao } from "./Portao";
 
@@ -311,39 +312,101 @@ export function Entrada({
   );
 }
 
+const MOTIVO_DITO: Record<string, string> = {
+  ilegivel: "não deu para ler o documento. Tente uma foto mais nítida, com boa luz.",
+  outra_pessoa: "o documento não é do titular deste CPF.",
+  nao_e_documento: "o arquivo enviado não é um documento de identidade.",
+};
+
 /** O que a conta ainda não verificada vê no lugar das telas que mostram o
- *  que o sindicato sabe sobre a pessoa. Diz o que ela JÁ pode fazer, antes
- *  do que falta. */
+ *  que o sindicato sabe sobre a pessoa. UM PASSO DE CADA VEZ: primeiro a
+ *  identidade (é o que destrava tudo), depois os documentos. */
 export function ContaNaoVerificada({
+  token,
   onEnviar,
   jaEnviou = 0,
+  identidade = null,
+  onMudou,
 }: {
+  token: string;
   onEnviar: () => void;
   /** Quantos arquivos ela mesma já enviou e esperam a verificação. */
   jaEnviou?: number;
+  identidade?: { situacao: "esperando" | "recusada"; motivo?: string } | null;
+  /** O documento foi enviado: a tela de fora pergunta o estado de novo. */
+  onMudou: () => void;
 }) {
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+
+  async function escolheu(arquivo: File | undefined) {
+    if (!arquivo) return;
+    setErro("");
+    setOcupado(true);
+    try {
+      // A FOTO VIRA PDF AQUI, no aparelho: é o que a maioria tem em mãos.
+      const pdf = ehImagemAceita(arquivo) ? await fotoParaPdf(arquivo) : arquivo;
+      await api.mandarIdentidade(token, pdf);
+      onMudou();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível enviar o documento");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  const esperando = identidade?.situacao === "esperando";
   return (
-    <Cartao titulo="Falta verificar a sua identidade">
-      {jaEnviou > 0 ? (
+    <Cartao titulo={esperando ? "Estamos conferindo a sua identidade" : "Falta verificar a sua identidade"}>
+      {esperando ? (
         <p className="text-[17px] leading-relaxed text-tinta">
-          <strong>
-            Recebemos {jaEnviou === 1 ? "1 documento seu" : `${jaEnviou} documentos seus`}.
-          </strong>{" "}
-          Eles ficam guardados e entram no seu cadastro quando a sua identidade for verificada.
+          <strong>Recebemos o seu documento.</strong> O sindicato confere e você recebe um e-mail
+          quando estiver pronto. Não precisa fazer mais nada agora.
         </p>
       ) : (
-        <p className="text-[17px] leading-relaxed text-tinta">
-          Sua conta está criada. <strong>Você já pode enviar os seus documentos.</strong>
-        </p>
+        <>
+          {identidade?.situacao === "recusada" ? (
+            <Aviso tom="alerta">
+              Não foi possível verificar com o documento enviado:{" "}
+              {MOTIVO_DITO[identidade.motivo ?? ""] ?? "envie o documento de novo."}
+            </Aviso>
+          ) : null}
+          <p className="text-[17px] leading-relaxed text-tinta">
+            Envie uma foto do seu <strong>RG ou da sua CNH</strong> (ou o PDF). O sindicato confere
+            e libera as suas ações e os seus processos.
+          </p>
+          <label
+            className={
+              "flex min-h-[52px] cursor-pointer items-center justify-center rounded-lg bg-acento px-5 py-2 text-center text-[17px] font-semibold text-carta " +
+              (ocupado ? "opacity-60" : "hover:bg-acento/90")
+            }
+          >
+            {ocupado ? "Enviando..." : "Enviar meu documento de identidade"}
+            <input
+              type="file"
+              accept="application/pdf,image/jpeg,image/png"
+              className="sr-only"
+              disabled={ocupado}
+              onChange={(e) => {
+                void escolheu(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </>
       )}
-      <Botao tipo={jaEnviou > 0 ? "secundario" : "principal"} onClick={onEnviar}>
-        {jaEnviou > 0 ? "Enviar de novo" : "Enviar meus documentos"}
+      {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
+      <p className="text-[16px] text-tinta/80">
+        {jaEnviou > 0
+          ? `Já recebemos ${jaEnviou === 1 ? "1 documento seu" : `${jaEnviou} documentos seus`}; ${jaEnviou === 1 ? "ele entra" : "eles entram"} no seu cadastro assim que a identidade for verificada.`
+          : "Enquanto isso, você já pode enviar os documentos do seu cadastro."}
+      </p>
+      <Botao tipo="secundario" onClick={onEnviar}>
+        {jaEnviou > 0 ? "Enviar os documentos de novo" : "Enviar os documentos do cadastro"}
       </Botao>
       <Aviso tom="neutro">
-        Suas ações, seus processos e os valores só aparecem depois da verificação — é o que
-        impede outra pessoa de ver o que é seu usando só o seu CPF. Se o seu sindicato tem o seu
-        e-mail, crie a conta com esse mesmo e-mail e ela já nasce verificada. A verificação pelo
-        documento de identidade está sendo preparada.
+        A verificação impede que outra pessoa veja o que é seu, ou envie documentos no seu nome,
+        usando só o seu CPF.
       </Aviso>
     </Cartao>
   );

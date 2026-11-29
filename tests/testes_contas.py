@@ -339,6 +339,74 @@ def o_envio_de_quem_nao_provou_ser_a_pessoa_espera_com_o_email_de_quem_enviou(c,
     checa(b"FULANA (CADASTRO" not in bruto, "a linha apagada ainda está no arquivo")
 
 
+@teste
+def o_pedido_de_verificacao_por_documento(c, raiz):
+    """A pessoa manda o documento de identidade; o pedido espera a
+    conferência de uma pessoa. Amarrado ao E-MAIL da conta que pediu: quem
+    é verificado é quem mandou o documento, nunca quem assumiu o CPF depois."""
+    recusa(contas.Recusa, lambda: c.pedir_identidade(ENT, A, {"cpf": "confere"}),
+           "pedido de quem não tem conta")
+    criar(c, email="ana@exemplo.invalid")
+    c.pedir_identidade(ENT, A, {"cpf": "confere", "nome": "nao_lido"})
+    marca = c.marcador(A)
+    p = c.identidade_pelo_marcador(ENT, marca)
+    checa(p is not None and p.situacao == "esperando" and p.email == "ana@exemplo.invalid"
+          and p.leitura == {"cpf": "confere", "nome": "nao_lido"} and p.quando,
+          f"o pedido: {p}")
+    checa([x.cpf_hash for x in c.identidades_esperando(ENT)] == [marca]
+          and c.identidades_esperando("sind-b") == [], "a fila é do sindicato")
+    # RECUSAR: sai da fila, a pessoa fica sabendo por quê, e pode mandar outro.
+    recusa(ValueError, lambda: c.recusar_identidade(ENT, marca, "porque sim"),
+           "motivo fora da lista fechada")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel") is True, "recusar")
+    p = c.identidade_pelo_marcador(ENT, marca)
+    checa(p.situacao == "recusada" and p.motivo == "ilegivel"
+          and c.identidades_esperando(ENT) == [], f"recusada: {p}")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel") is False, "recusar duas vezes")
+    c.pedir_identidade(ENT, A, {})
+    checa(c.identidade_pelo_marcador(ENT, marca).situacao == "esperando", "mandou outro")
+    # ACEITAR: verifica a conta DAQUELE e-mail, e o pedido some.
+    checa(c.aceitar_identidade(ENT, marca) is True, "aceitar")
+    checa(c.de(ENT, A).verificada and c.de(ENT, A).como_verificou == "documento"
+          and c.identidade_pelo_marcador(ENT, marca) is None, f"verificada: {c.de(ENT, A)}")
+    checa(c.aceitar_identidade(ENT, marca) is False, "aceitar sem pedido")
+    recusa(contas.Recusa, lambda: c.pedir_identidade(ENT, A, {}),
+           "conta já verificada pediu verificação")
+    # O INTRUSO pede; a dona assume o CPF com outro e-mail; o gestor clica
+    # "confere" no pedido antigo: NINGUÉM é verificado.
+    criar(c, cpf=B, email="intruso@exemplo.invalid")
+    c.pedir_identidade(ENT, B, {})
+    criar(c, cpf=B, email="bia@exemplo.invalid")
+    checa(c.identidade_pelo_marcador(ENT, c.marcador(B)) is None,
+          "o pedido do intruso sobreviveu à troca da conta")
+    checa(c.aceitar_identidade(ENT, c.marcador(B)) is False
+          and not c.de(ENT, B).verificada, "a dona saiu verificada pelo documento do intruso")
+    # E o apagamento leva o pedido.
+    c.pedir_identidade(ENT, B, {})
+    contas.esquecer_pelo_marcador(raiz, ENT, c.marcador(B))
+    checa(c.identidade_pelo_marcador(ENT, c.marcador(B)) is None, "apagado")
+
+
+@teste
+def a_maquina_le_o_documento_mas_nao_decide(c, raiz):
+    from servidor import identidade as i
+
+    cpf = "111.444.777-35"
+    checa(i.ler(None, cpf, "x") == {"cpf": "nao_lido", "nome": "nao_lido"},
+          "foto não tem texto: 'não li', nunca 'não confere'")
+    checa(i.ler("REPÚBLICA FULANA DE TAL CPF 111.444.777-35", cpf, "Fulana de Tál")
+          == {"cpf": "confere", "nome": "confere"}, "confere, com acento e caixa")
+    checa(i.ler("FULANA TAL cpf 529.982.247-25", cpf, "FULANA DE TAL")
+          == {"cpf": "outro", "nome": "confere"}, "o CPF de OUTRA pessoa é marcado")
+    checa(i.ler("registro 123.456.789-00 BELTRANA", cpf, "FULANA DE TAL")
+          == {"cpf": "nao_achado", "nome": "nao_achado"},
+          "número que não fecha o dígito não é CPF de ninguém")
+    checa(i.ler("FULANATAL 11144477735", cpf, "")
+          == {"cpf": "confere", "nome": "nao_lido"}, "sem nome no sindicato, nada a comparar")
+    checa(i.ler("ANA TALARICO 111.444.777-35", cpf, "ANA TAL")["nome"] == "nao_achado",
+          "pedaço de palavra não é a palavra")
+
+
 # ---------------------------------------------------------------------
 # AUDITORIA DE 29/11/2026. Um revisor independente leu este módulo no dia em
 # que ele nasceu e achou dois jeitos de quem só sabe o CPF acabar dentro da

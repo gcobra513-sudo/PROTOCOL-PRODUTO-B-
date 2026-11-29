@@ -61,6 +61,11 @@ PARCIAL = ".parcial"
 #: pasta dela: nada que lê a pasta (o sindicato, o escritório, a leitura dos
 #: documentos) o encontra, e é o lugar, não uma marca, que garante isso.
 ESPERA = "espera"
+#: O documento de identidade de quem pediu a verificação. Vive só até alguém
+#: conferir: decidido, é apagado — guardar RG de quem já foi conferido é
+#: guardar o que não se usa mais.
+IDENTIDADE = "identidade"
+_DA_IDENTIDADE = "documento.pdf"
 
 MODO_PASTA = 0o700
 MODO_ARQUIVO = 0o600
@@ -262,12 +267,41 @@ class NoDisco:
         shutil.rmtree(alvo)
         return foram
 
+    def _identidade(self, ent: Entidade, cpf: str) -> pathlib.Path:
+        return ent.pasta(self._raiz) / IDENTIDADE / cpf
+
+    def guardar_identidade(self, ent: Entidade, cpf: str, corpo: bytes) -> None:
+        _conferir(ent, cpf)
+        alvo = self._identidade(ent, cpf)
+        alvo.mkdir(parents=True, exist_ok=True)
+        os.chmod(alvo.parent, MODO_PASTA)
+        os.chmod(alvo, MODO_PASTA)
+        (alvo / _DA_IDENTIDADE).write_bytes(corpo)
+        os.chmod(alvo / _DA_IDENTIDADE, MODO_ARQUIVO)
+
+    def identidade(self, ent: Entidade, cpf: str) -> bytes | None:
+        _conferir(ent, cpf)
+        try:
+            return (self._identidade(ent, cpf) / _DA_IDENTIDADE).read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def soltar_identidade(self, ent: Entidade, cpf: str) -> int:
+        _conferir(ent, cpf)
+        alvo = self._identidade(ent, cpf)
+        if not alvo.is_dir():
+            return 0
+        foram = sum(1 for f in alvo.rglob("*") if f.is_file())
+        shutil.rmtree(alvo)
+        return foram
+
     def contar(self, ent: Entidade, cpf: str) -> dict[str, int]:
         _conferir(ent, cpf)
         achado = {}
         for rotulo, alvo in ((ENTREGA, self._atual(ent, cpf)),
                              (HISTORICO, self._historico(ent, cpf)),
-                             (ESPERA, self._espera(ent, cpf))):
+                             (ESPERA, self._espera(ent, cpf)),
+                             (IDENTIDADE, self._identidade(ent, cpf))):
             if alvo.is_dir():
                 n = sum(1 for f in alvo.rglob("*") if f.is_file())
                 if n:
@@ -279,7 +313,7 @@ class NoDisco:
         _conferir(ent, cpf, protocolos=protocolos)
         pasta = ent.pasta(self._raiz)
         alvos = [self._atual(ent, cpf), self._historico(ent, cpf),
-                 self._espera(ent, cpf)]
+                 self._espera(ent, cpf), self._identidade(ent, cpf)]
         # A ÁREA DE MONTAGEM é indexada por protocolo: um envio que caiu
         # entre montar e trocar deixa o documento ali.
         alvos += [pasta / PARCIAL / p for p in protocolos]
@@ -298,7 +332,7 @@ class NoDisco:
         pasta = ent.pasta(self._raiz)
         foram = 0
         for alvo in (pasta / ENTREGA, pasta / HISTORICO, pasta / PARCIAL,
-                     pasta / ESPERA):
+                     pasta / ESPERA, pasta / IDENTIDADE):
             if alvo.is_dir():
                 # O manifesto mora em `entrega/` e não é documento de ninguém.
                 foram += sum(1 for f in alvo.rglob("*.pdf") if f.is_file())
@@ -432,6 +466,29 @@ class NoS3:
             self._s3.delete_object(Bucket=self._balde, Key=chave)
         return len(chaves)
 
+    def _identidade(self, ent: Entidade, cpf: str) -> str:
+        return f"{self._da_pessoa(ent, cpf)}{IDENTIDADE}/{_DA_IDENTIDADE}"
+
+    def guardar_identidade(self, ent: Entidade, cpf: str, corpo: bytes) -> None:
+        _conferir(ent, cpf)
+        self._gravar(self._identidade(ent, cpf), corpo)
+
+    def identidade(self, ent: Entidade, cpf: str) -> bytes | None:
+        _conferir(ent, cpf)
+        try:
+            return self._s3.get_object(
+                Bucket=self._balde,
+                Key=self._identidade(ent, cpf))["Body"].read()
+        except self._s3.exceptions.NoSuchKey:
+            return None
+
+    def soltar_identidade(self, ent: Entidade, cpf: str) -> int:
+        _conferir(ent, cpf)
+        chaves = self._chaves(f"{self._da_pessoa(ent, cpf)}{IDENTIDADE}/")
+        for chave in chaves:
+            self._s3.delete_object(Bucket=self._balde, Key=chave)
+        return len(chaves)
+
     def contar(self, ent: Entidade, cpf: str) -> dict[str, int]:
         _conferir(ent, cpf)
         base = self._da_pessoa(ent, cpf)
@@ -439,6 +496,7 @@ class NoS3:
         for chave in self._chaves(base):
             resto = chave[len(base):]
             rotulo = (ENTREGA if resto.startswith("atual/")
+                      else IDENTIDADE if resto.startswith(IDENTIDADE + "/")
                       else ESPERA if resto.startswith(ESPERA + "/")
                       else HISTORICO)
             achado[rotulo] = achado.get(rotulo, 0) + 1

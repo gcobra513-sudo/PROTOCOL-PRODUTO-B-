@@ -197,6 +197,8 @@ export async function estadoDaConta(
   verificada: boolean;
   /** O que a própria pessoa enviou e ainda espera a verificação. */
   enviado: { quando: string; arquivos: string[] } | null;
+  /** O pedido de verificação por documento, se ela já mandou um. */
+  identidade: { situacao: "esperando" | "recusada"; motivo?: string } | null;
 } | null> {
   try {
     const r = await fetch(`${BASE}/api/conta/estado`, {
@@ -208,7 +210,11 @@ export async function estadoDaConta(
       d.enviado && Array.isArray(d.enviado.arquivos)
         ? { quando: String(d.enviado.quando ?? ""), arquivos: d.enviado.arquivos.map(String) }
         : null;
-    return { conta: d.conta === true, verificada: d.verificada === true, enviado };
+    const identidade =
+      d.identidade && (d.identidade.situacao === "esperando" || d.identidade.situacao === "recusada")
+        ? { situacao: d.identidade.situacao, motivo: d.identidade.motivo ? String(d.identidade.motivo) : undefined }
+        : null;
+    return { conta: d.conta === true, verificada: d.verificada === true, enviado, identidade };
   } catch {
     return null;
   }
@@ -1578,4 +1584,97 @@ async function perguntarEm(
     );
   }
   return corpo as RespostaDoAtendimento;
+}
+
+// ---------------------------------------------------------------------------
+// A VERIFICAÇÃO POR DOCUMENTO. A pessoa manda o RG ou a CNH; a máquina lê e
+// aponta; quem confere é o gestor do sindicato.
+
+export type LidoNoDocumento = "confere" | "nao_lido" | "nao_achado" | "outro";
+
+export interface IdentidadeNaFila {
+  /** Aponta a linha; não é o CPF. */
+  id: string;
+  nome: string;
+  quando: string;
+  leitura: { cpf?: LidoNoDocumento; nome?: LidoNoDocumento };
+}
+
+export const MOTIVOS_DA_RECUSA: [string, string][] = [
+  ["ilegivel", "Não dá para ler"],
+  ["outra_pessoa", "É de outra pessoa"],
+  ["nao_e_documento", "Não é documento de identidade"],
+];
+
+/** O que a máquina leu, em uma frase para quem vai conferir. */
+export function leituraDita(l: IdentidadeNaFila["leitura"]): { frase: string; tom: "bom" | "alerta" | "neutro" } {
+  if (l.cpf === "outro")
+    return { frase: "Atenção: o CPF escrito no documento é de outra pessoa.", tom: "alerta" };
+  if (l.cpf === "confere" && l.nome === "confere")
+    return { frase: "A máquina leu o CPF e o nome no documento, e conferem.", tom: "bom" };
+  if (l.cpf === "confere")
+    return { frase: "A máquina leu o CPF no documento, e confere. O nome, confira olhando.", tom: "bom" };
+  if (l.cpf === "nao_lido")
+    return { frase: "É foto ou digitalização: a máquina não lê. Confira olhando.", tom: "neutro" };
+  return { frase: "A máquina não achou o CPF desta pessoa no documento. Confira olhando.", tom: "alerta" };
+}
+
+function identidadesEm(apelido: string, resto = ""): string {
+  return `${BASE}/api/entidade/${encodeURIComponent(apelido)}/identidades${resto}`;
+}
+
+export async function verIdentidades(apelido: string, token: string): Promise<IdentidadeNaFila[]> {
+  const r = await fetch(identidadesEm(apelido), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const corpo = await r.json().catch(() => ({}));
+  if (!r.ok)
+    throw new ErroDoServidor(corpo?.detail?.erro ?? "não foi possível abrir a fila", r.status);
+  return corpo.esperando ?? [];
+}
+
+export async function abrirIdentidade(apelido: string, token: string, id: string): Promise<Blob> {
+  const r = await fetch(identidadesEm(apelido, "/ver"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!r.ok) {
+    const corpo = await r.json().catch(() => ({}));
+    throw new ErroDoServidor(corpo?.detail?.erro ?? "não foi possível abrir o documento", r.status);
+  }
+  return r.blob();
+}
+
+export async function decidirIdentidade(
+  apelido: string,
+  token: string,
+  id: string,
+  decisao: "confere" | "nao_confere",
+  motivo = "",
+): Promise<void> {
+  const r = await fetch(identidadesEm(apelido, "/decidir"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id, decisao, motivo }),
+  });
+  if (!r.ok) {
+    const corpo = await r.json().catch(() => ({}));
+    throw new ErroDoServidor(corpo?.detail?.erro ?? "não foi possível registrar", r.status);
+  }
+}
+
+/** O filiado manda o próprio documento de identidade (PDF). */
+export async function mandarIdentidade(token: string, arquivo: File): Promise<void> {
+  const corpo = new FormData();
+  corpo.append("arquivo", arquivo, "identidade.pdf");
+  const r = await fetch(`${BASE}/api/conta/identidade`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: corpo,
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    throw new ErroDoServidor(d?.detail?.erro ?? "não foi possível enviar o documento", r.status);
+  }
 }
