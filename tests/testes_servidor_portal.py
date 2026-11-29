@@ -2922,7 +2922,10 @@ TESTES.extend([
 
 def _sqlite_do_portao(c):
     import sqlite3
-    return sqlite3.connect(next(c.raiz.glob("*.sqlite3")))
+    # PELO NOME: desde 29/11/2026 a raiz tem também o arquivo das contas, e
+    # "o primeiro .sqlite3 que aparecer" deixou de ser o do portão.
+    from servidor import acesso
+    return sqlite3.connect(c.raiz / acesso.ARQUIVO)
 
 
 def teste_o_portao_poda_o_que_ja_nao_conta():

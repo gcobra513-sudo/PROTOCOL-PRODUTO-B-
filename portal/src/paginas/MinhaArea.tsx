@@ -28,7 +28,7 @@ import {
   type Consulta,
 } from "../lib/minhaArea";
 import { sessaoMorreu } from "../lib/sessao";
-import { Portao } from "./Portao";
+import { Entrada } from "./Entrada";
 
 function Bloco({
   icone,
@@ -102,10 +102,10 @@ export function MinhaArea({
 
   if (!token) {
     return (
-      <Portao
+      <Entrada
         entidade={entidade}
         titulo="Minha área"
-        explicacao="Entre para ver o que é seu: seus documentos, suas ações, seus processos. Sem senha: o código vai para o e-mail que o seu sindicato tem em cadastro."
+        explicacao="Entre para ver o que é seu: seus documentos, suas ações, seus processos."
         onToken={onToken}
       />
     );

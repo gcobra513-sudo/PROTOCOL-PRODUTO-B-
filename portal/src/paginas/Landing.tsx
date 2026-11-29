@@ -204,7 +204,7 @@ export function Landing({ onPrivacidade }: { onPrivacidade: () => void }) {
                 </div>
                 <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-[15px] text-white/85">
                   <li className="flex items-center gap-2"><Check className="h-4 w-4" aria-hidden="true" />Começa com uma planilha</li>
-                  <li className="flex items-center gap-2"><Check className="h-4 w-4" aria-hidden="true" />Sem senha para o filiado</li>
+                  <li className="flex items-center gap-2"><Check className="h-4 w-4" aria-hidden="true" />Cada filiado cria a própria conta</li>
                   <li className="flex items-center gap-2"><Check className="h-4 w-4" aria-hidden="true" />Abre no celular</li>
                 </ul>
               </div>
@@ -259,7 +259,7 @@ export function Landing({ onPrivacidade }: { onPrivacidade: () => void }) {
                 [<FileSpreadsheet key="i" className="h-7 w-7" aria-hidden="true" />, "O sindicato envia a lista",
                   "A planilha de filiados que já existe, em Excel, do jeito que está. No mesmo dia o sindicato sabe com quem não consegue falar, e por quê."],
                 [<Smartphone key="i" className="h-7 w-7" aria-hidden="true" />, "O filiado envia os documentos",
-                  "Entra sem senha, com um código que chega no e-mail que o sindicato tem em cadastro, e envia pelo celular. Foto do papel serve."],
+                  "Cria a própria conta, com o e-mail dele, e envia pelo celular. Foto do papel serve."],
                 [<UserCheck key="i" className="h-7 w-7" aria-hidden="true" />, "Cada um recebe a sua resposta",
                   "Para cada pessoa: de quais ações faz parte, o que pode ser feito em cada uma, o que falta — e de quem é a vez."],
               ].map(([icone, titulo, texto], n) => (
@@ -578,7 +578,7 @@ export function Landing({ onPrivacidade }: { onPrivacidade: () => void }) {
                 <ul className="mt-5 space-y-2 text-[15px] text-tinta/75">
                   <li className="flex items-center gap-2">
                     <ShieldCheck className="h-4 w-4 text-bom" aria-hidden="true" />
-                    Sem senha: o código chega no e-mail do cadastro.
+                    Conta própria, com o e-mail do filiado.
                   </li>
                   <li className="flex items-center gap-2">
                     <ListChecks className="h-4 w-4 text-bom" aria-hidden="true" />

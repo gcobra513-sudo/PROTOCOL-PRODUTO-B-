@@ -65,6 +65,12 @@ async function registrarFalha(erro) {
  *  interceptando a resposta HTTP seria mais fácil e testaria menos — o
  *  caminho que a pessoa percorre inclui a tela mostrar o código. */
 async function entrar(p, cpf, rotuloCpf, rotuloCodigo) {
+  // AS ÁREAS DO FILIADO ABREM NA CONTA COM SENHA (29/11/2026). Este ensaio
+  // entra pelo código que vai para o e-mail do sindicato — a porta do
+  // gestor e do escritório, que continua existindo para o filiado.
+  await p.getByLabel(rotuloCpf, { exact: false }).first().waitFor({ timeout: 15000 });
+  const porCodigo = p.getByRole("button", { name: /Entrar com c.digo por e-mail/i });
+  if (await porCodigo.count()) await porCodigo.first().click();
   await p.getByLabel(rotuloCpf, { exact: false }).first().fill(cpf);
   await p.getByRole("button", { name: /c.digo/i }).first().click();
   const codigo = await p.locator("code").first().innerText({ timeout: 15000 });

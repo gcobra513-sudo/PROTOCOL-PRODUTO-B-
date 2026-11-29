@@ -143,6 +143,68 @@ export async function conferirCodigo(
   return { token: d.token, nome: d.nome ?? "" };
 }
 
+// ------------------------------------------------------------- a conta
+//
+// O filiado cria a própria conta, com o e-mail dele e uma senha. A conta
+// nasce NÃO verificada, e o servidor recusa a ela tudo o que o sindicato
+// sabe sobre a pessoa (`conta_nao_verificada`).
+
+export interface SessaoDaConta {
+  token: string;
+  nome: string;
+  verificada: boolean;
+}
+
+export async function criarConta(
+  entidade: string, cpf: string, email: string, senha: string,
+): Promise<CodigoPedido> {
+  const d = await pedir("/api/conta/criar", { entidade, cpf, email, senha });
+  return { minutos: d.minutos ?? 15, aviso: d.aviso ?? "", codigoDoEnsaio: d.codigo_do_ensaio };
+}
+
+export async function confirmarConta(
+  entidade: string, cpf: string, codigo: string,
+): Promise<SessaoDaConta> {
+  const d = await pedir("/api/conta/confirmar", { entidade, cpf, codigo });
+  return { token: d.token, nome: d.nome ?? "", verificada: d.verificada === true };
+}
+
+export async function entrarNaConta(
+  entidade: string, cpf: string, senha: string,
+): Promise<SessaoDaConta> {
+  const d = await pedir("/api/conta/entrar", { entidade, cpf, senha });
+  return { token: d.token, nome: d.nome ?? "", verificada: d.verificada === true };
+}
+
+export async function esqueciASenha(entidade: string, cpf: string): Promise<CodigoPedido> {
+  const d = await pedir("/api/conta/esqueci", { entidade, cpf });
+  return { minutos: d.minutos ?? 15, aviso: d.aviso ?? "", codigoDoEnsaio: d.codigo_do_ensaio };
+}
+
+export async function trocarASenha(
+  entidade: string, cpf: string, codigo: string, senha: string,
+): Promise<void> {
+  await pedir("/api/conta/trocar-senha", { entidade, cpf, codigo, senha });
+}
+
+/** Esta sessão é de conta com senha, e a conta está verificada? Nulo quando
+ *  não deu para saber — e aí a tela NÃO trata como não verificada: quem
+ *  recusa é o servidor, e ele recusa de qualquer jeito. */
+export async function estadoDaConta(
+  token: string,
+): Promise<{ conta: boolean; verificada: boolean } | null> {
+  try {
+    const r = await fetch(`${BASE}/api/conta/estado`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return { conta: d.conta === true, verificada: d.verificada === true };
+  } catch {
+    return null;
+  }
+}
+
 /** Se quem abriu a sessão é filiado, gestor, ou as duas coisas — para o
  *  menu. Nulo quando não deu para saber: o menu então mostra tudo, como
  *  antes, em vez de esconder o que talvez seja da pessoa. */

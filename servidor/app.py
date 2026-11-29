@@ -52,6 +52,7 @@ from nucleo import entendimentos, leitura, motor, panorama
 from nucleo import dito, participacao, pendencia, teses
 
 from . import cofre as cofres
+from . import contas as contas_
 from . import documentos_do_sindicato as lote
 from . import (
     acervo,
@@ -381,6 +382,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         emissoes_por_cpf_hora=cfg.emissoes_por_cpf_hora,
         emissoes_por_origem_hora=cfg.emissoes_por_origem_hora,
     )
+    # AS CONTAS DOS FILIADOS (CPF + senha). Ver `contas.py`.
+    contas = contas_.Contas(cfg.raiz, cfg.segredo)
     # VIGIADO: todo envio deste processo passa por aqui, e o resultado fica
     # onde `/saude` lê. Ver `remetente.Vigiado`.
     correio = remetente.Vigiado(
@@ -460,6 +463,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     app.state.cfg = cfg
     app.state.cadastro = cadastro
     app.state.portao = portao
+    app.state.contas = contas
 
     if cfg.origens:
         app.add_middleware(
@@ -859,7 +863,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         passou pelo portão, e por isso não serve para sondar quem é gestor.
         Rol ilegível conta como "não é": menos menu, nunca mais.
         """
-        sessao = _sessao_de(pedido)
+        sessao = _sessao_de(pedido, aceita_nao_verificada=True)
+        if sessao.por_conta:
+            # SESSÃO DE CONTA É SÓ DE FILIADO. Conta só existe para quem
+            # está na base; e gestor e escritório entram pelo código que
+            # vai para o e-mail que o sindicato cadastrou — nunca por aqui.
+            return {"filiado": True, "gestor": False, "escritorio": False}
         pasta = _entidade(sessao.entidade).pasta(cfg.raiz)
 
         def consta(carregar) -> bool:
@@ -892,6 +901,184 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(401, str(e)) from None
         return {"token": token, "entidade": ent.apelido, "nome": ent.nome}
 
+    # ------------------------------------------------------------- a conta
+    #
+    # O FILIADO CRIA A PRÓPRIA CONTA, com o e-mail dele e uma senha (decisão
+    # de 29/11/2026). O que protege a porta está em dois lugares: a conta
+    # nasce NÃO VERIFICADA (`contas.py`), e a sessão dela é recusada em toda
+    # rota que não diga o contrário (`_sessao_de`).
+
+    def _da_base(ent: entidades.Entidade, cpf: str) -> bool:
+        """Este CPF é de alguém da base do sindicato — e que não pediu para
+        sair? Só para esses existe conta."""
+        digitos = validacao.so_digitos(cpf)
+        na_base = digitos in ingestao.cpfs_da_base(
+            cfg.banco_url if cfg.tem_banco else "", ent.apelido,
+            ent.pasta(cfg.raiz))
+        if not na_base or not cfg.tem_banco:
+            return na_base
+        try:
+            return portao.marcar_cpf(cpf) not in banco.tombstones(
+                cfg.banco_url, ent.apelido)
+        except Exception:  # noqa: BLE001
+            # Na dúvida sobre quem pediu para sair, não se cria conta.
+            log.exception("não deu para conferir apagamento ao criar conta "
+                          "ent=%s", ent.apelido)
+            return False
+
+    def _email_do_sindicato(ent: entidades.Entidade, cpf: str) -> str:
+        try:
+            return (rol.carregar(ent.pasta(cfg.raiz)).email_de(cpf) or ""
+                    ).strip().lower()
+        except (rol.RolAusente, ValueError):
+            return ""
+
+    def _com_ensaio(resposta: dict, codigo: str | None) -> JSONResponse:
+        if codigo is not None and cfg.modo_ensaio:
+            resposta = {**resposta, "codigo_do_ensaio": codigo, "ensaio": (
+                "MODO ENSAIO: o código vem na resposta. Não use com dados "
+                "de pessoas reais.")}
+        return JSONResponse(resposta, status_code=202)
+
+    def _mandar_codigo(ent, destino: str, codigo: str, marca: str) -> None:
+        try:
+            correio.enviar(destino, codigo, ent.nome,
+                           contas_.MINUTOS_DO_CODIGO)
+        except Exception:  # noqa: BLE001
+            log.exception("falha ao enviar código de conta ent=%s cpf=%s",
+                          ent.apelido, marca)
+
+    @app.post("/api/conta/criar")
+    def criar_conta(corpo: dict, pedido: Request) -> JSONResponse:
+        """Primeiro tempo: pede a conta. O código vai para o e-mail que a
+        PESSOA informou.
+
+        A RESPOSTA É A MESMA para quem é da base e para quem não é — quem
+        não é só não recebe e-mail. Dizer "este CPF não é filiado" seria
+        responder a pergunta que um curioso veio fazer. CPF e senha
+        inválidos, esses sim, têm resposta própria: não dizem nada sobre
+        ninguém, e poupam a pessoa de esperar um e-mail que não vem.
+        """
+        ent = _entidade(str(corpo.get("entidade", "")))
+        cpf = str(corpo.get("cpf", ""))
+        email = str(corpo.get("email", ""))
+        senha = str(corpo.get("senha", ""))
+        if not validacao.cpf_valido(cpf):
+            raise _problema(400, "CPF inválido")
+        marca = portao.marcar_cpf(cpf)[:12]
+        resposta = {"enviado": True, "minutos": contas_.MINUTOS_DO_CODIGO,
+                    "aviso": ("Se este CPF for de um filiado, o código chega "
+                              "no e-mail informado.")}
+        try:
+            contas_.conferir_senha(senha, cpf=cpf, email=email.strip().lower())
+            codigo = contas.pedir(ent.apelido, cpf, email, senha,
+                                  origem=_origem(pedido, cfg))
+        except contas_.SenhaFraca as e:
+            raise _problema(400, str(e)) from None
+        except contas_.Excesso as e:
+            raise _problema(429, str(e)) from None
+        except contas_.Recusa as e:
+            if "E-mail" in str(e):
+                raise _problema(400, str(e)) from None
+            # Conta já verificada: mesma resposta de sempre, e nada enviado.
+            log.info("conta recusada ent=%s cpf=%s", ent.apelido, marca)
+            return _com_ensaio(resposta, None)
+        if not _da_base(ent, cpf):
+            log.info("conta pedida por quem não é da base ent=%s cpf=%s",
+                     ent.apelido, marca)
+            contas.esquecer(ent.apelido, cpf)      # o pedido não fica guardado
+            return _com_ensaio(resposta, None)
+        _mandar_codigo(ent, email.strip().lower(), codigo, marca)
+        return _com_ensaio(resposta, codigo)
+
+    def _abrir_para_a_conta(ent, cpf: str, conta) -> dict:
+        return {"token": portao.abrir_para(ent.apelido, cpf),
+                "entidade": ent.apelido, "nome": ent.nome,
+                "verificada": conta.verificada}
+
+    @app.post("/api/conta/confirmar")
+    def confirmar_conta(corpo: dict, pedido: Request) -> dict:
+        """Segundo tempo: o código prova que o e-mail é de quem pediu. A
+        conta passa a existir, e a pessoa já entra."""
+        ent = _entidade(str(corpo.get("entidade", "")))
+        cpf = str(corpo.get("cpf", ""))
+        if not validacao.cpf_valido(cpf):
+            raise _problema(401, contas_.CODIGO_NAO_VALE)
+        try:
+            conta = contas.confirmar(ent.apelido, cpf,
+                                     str(corpo.get("codigo", "")).strip())
+        except contas_.Recusa as e:
+            raise _problema(401, str(e)) from None
+        # O E-MAIL É O QUE O SINDICATO TEM? Então é a mesma prova do código
+        # de acesso de sempre — a pessoa acabou de mostrar que controla o
+        # e-mail que o sindicato cadastrou para ela — e a conta já nasce
+        # verificada, sem fila e sem documento.
+        if conta.email and conta.email == _email_do_sindicato(ent, cpf):
+            contas.verificar(ent.apelido, cpf, como="email_do_sindicato")
+            conta = contas.de(ent.apelido, cpf)
+        _auditar(ent, "criar_conta", quem_hash=portao.marcar_cpf(cpf))
+        return _abrir_para_a_conta(ent, cpf, conta)
+
+    @app.post("/api/conta/entrar")
+    def entrar_na_conta(corpo: dict, pedido: Request) -> dict:
+        ent = _entidade(str(corpo.get("entidade", "")))
+        cpf = str(corpo.get("cpf", ""))
+        if not validacao.cpf_valido(cpf):
+            raise _problema(401, contas_.NAO_CONFERE)
+        try:
+            conta = contas.entrar(ent.apelido, cpf,
+                                  str(corpo.get("senha", "")),
+                                  origem=_origem(pedido, cfg))
+        except contas_.Excesso as e:
+            raise _problema(429, str(e)) from None
+        except contas_.Recusa as e:
+            raise _problema(401, str(e)) from None
+        return _abrir_para_a_conta(ent, cpf, conta)
+
+    @app.get("/api/conta/estado")
+    def estado_da_conta(pedido: Request) -> dict:
+        """A tela pergunta: esta sessão é de conta, e está verificada? Não
+        diz mais nada — nem o e-mail."""
+        sessao = _sessao_de(pedido, aceita_nao_verificada=True)
+        return {"conta": sessao.por_conta, "verificada": _e_verificada(sessao)}
+
+    @app.post("/api/conta/esqueci")
+    def esqueci_a_senha(corpo: dict, pedido: Request) -> JSONResponse:
+        """Manda o código de troca para o e-mail DA CONTA. A resposta é a
+        mesma haja conta ou não."""
+        ent = _entidade(str(corpo.get("entidade", "")))
+        cpf = str(corpo.get("cpf", ""))
+        if not validacao.cpf_valido(cpf):
+            raise _problema(400, "CPF inválido")
+        resposta = {"enviado": True, "minutos": contas_.MINUTOS_DO_CODIGO,
+                    "aviso": ("Se houver uma conta para este CPF, o código "
+                              "chega no e-mail dela.")}
+        try:
+            achado = contas.pedir_troca_de_senha(
+                ent.apelido, cpf, origem=_origem(pedido, cfg))
+        except contas_.Excesso as e:
+            raise _problema(429, str(e)) from None
+        if achado is None:
+            return _com_ensaio(resposta, None)
+        _mandar_codigo(ent, achado[0], achado[1], portao.marcar_cpf(cpf)[:12])
+        return _com_ensaio(resposta, achado[1])
+
+    @app.post("/api/conta/trocar-senha")
+    def trocar_a_senha(corpo: dict, pedido: Request) -> dict:
+        ent = _entidade(str(corpo.get("entidade", "")))
+        cpf = str(corpo.get("cpf", ""))
+        if not validacao.cpf_valido(cpf):
+            raise _problema(401, contas_.CODIGO_NAO_VALE)
+        try:
+            contas.trocar_senha(ent.apelido, cpf,
+                                str(corpo.get("codigo", "")).strip(),
+                                str(corpo.get("senha", "")))
+        except contas_.SenhaFraca as e:
+            raise _problema(400, str(e)) from None
+        except contas_.Recusa as e:
+            raise _problema(401, str(e)) from None
+        return {"trocada": True}
+
     # ---------------------------------------------------------------- cadastro
 
 
@@ -910,18 +1097,47 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             or nome.removesuffix(".pdf") in conta.DOCUMENTOS
         )
 
-    def _sessao_de(pedido: Request) -> acesso.Sessao:
+    def _e_verificada(sessao: acesso.Sessao) -> bool:
+        """Quem abriu esta sessão PROVOU ser a pessoa?
+
+        A sessão do código prova: o código foi para o e-mail que o
+        sindicato cadastrou. A sessão de conta só prova se a conta foi
+        verificada — e isso é perguntado AGORA, a cada pedido, para a
+        verificação valer na hora em que acontece (e deixar de valer se a
+        conta sumir)."""
+        if not sessao.por_conta:
+            return True
+        return contas.verificada_pelo_marcador(
+            sessao.entidade, sessao.cpf_hash) is True
+
+    def _recusa_de_nao_verificada() -> HTTPException:
+        return _problema(
+            403, "Para ver isto, verifique a sua identidade.",
+            codigo="conta_nao_verificada")
+
+    def _sessao_de(pedido: Request, *,
+                   aceita_nao_verificada: bool = False) -> acesso.Sessao:
         """A sessão do cabeçalho Authorization, ou 401.
 
         A resposta é a MESMA para token ausente, inválido e expirado: dizer
         qual dos três é dar a quem tenta uma pista sobre o que tentar.
+
+        A TRAVA DA CONTA NÃO VERIFICADA MORA AQUI, e é por isso que ela é
+        o PADRÃO: toda rota que pede sessão recusa a conta não verificada,
+        a não ser que diga, por escrito, que a aceita. O CPF não é segredo
+        — quem só o sabe abre uma conta, mas não lê nada que o sindicato
+        sabe sobre a pessoa. Rota nova nasce trancada; a varredura em
+        `tests/testes_contas_http.py` confere.
         """
         bruto = pedido.headers.get("authorization") or ""
         token = bruto[7:] if bruto.lower().startswith("bearer ") else bruto
         try:
-            return portao.abrir_sessao(token)
+            sessao = portao.abrir_sessao(token)
         except acesso.SessaoInvalida:
             raise _problema(401, "sessão inválida ou expirada") from None
+        if not aceita_nao_verificada and not _e_verificada(sessao):
+            raise _recusa_de_nao_verificada()
+        return sessao
 
     def _linhas_do_cpf_da_sessao(
         ent: entidades.Entidade, sessao: acesso.Sessao
@@ -1429,6 +1645,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         sessao = _sessao_de(pedido)
         if sessao.entidade != apelido:
             raise _problema(403, "esta sessão não é desta entidade")
+        if sessao.por_conta:
+            # A CONTA COM SENHA NÃO ABRE O PAINEL, nem a do próprio gestor.
+            # Quem vê a base inteira entra pelo código no e-mail que o
+            # sindicato cadastrou para ele.
+            raise _problema(403, "esta sessão não é de um gestor desta entidade")
         ent = _entidade(apelido)
 
         try:
@@ -2320,6 +2541,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     def _escritorio_da_sessao(pasta: pathlib.Path, sessao: acesso.Sessao):
         """O escritório de quem abriu a sessão, ou `None`. Pelo MARCADOR do
         CPF, como o resto: a sessão nunca guardou o CPF em claro."""
+        if sessao.por_conta:
+            return None       # conta com senha nunca é de escritório
         for cpf, ident in escritorios.cpfs_das_pessoas(pasta).items():
             if portao.marcar_cpf(cpf) == sessao.cpf_hash:
                 return escritorios.por_id(pasta, ident)
@@ -2331,6 +2554,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
         O e-mail é o que importa: foi para ele que o código foi, e é o
         controle dele que o login provou."""
+        if sessao.por_conta:
+            return None       # conta com senha nunca é de escritório
         try:
             pasta = _entidade(sessao.entidade).pasta(cfg.raiz)
         except HTTPException:
@@ -3397,6 +3622,15 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 raise _problema(401, str(e)) from None
 
             anterior = deposito.ja_cadastrado(ent, cfg.raiz, limpa["cpf"])
+            # A CONTA NÃO VERIFICADA ENVIA, MAS NÃO TROCA. Um reenvio manda
+            # os documentos anteriores para o histórico; se bastasse saber o
+            # CPF para reenviar, qualquer um trocaria a sentença de outra
+            # pessoa por um arquivo qualquer. Quem ainda não tem cadastro
+            # pode fazer o primeiro; para reenviar, verifica-se. (Conferido
+            # AQUI, com a trava tomada: antes dela, dois pedidos passariam
+            # juntos pela conferência.)
+            if anterior and not _e_verificada(sessao):
+                raise _recusa_de_nao_verificada()
             recibo = deposito.depositar(ent, cfg.raiz, limpa, recebidos,
                                         aguardando_leitura=tuple(aguardando))
             # Um token, um envio.

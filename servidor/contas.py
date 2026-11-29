@@ -218,6 +218,10 @@ class Contas:
         marca = marcar_com(self._segredo, "origem|" + origem)
         desde = (self._agora() - dt.timedelta(hours=1)).isoformat()
         cx.execute("DELETE FROM origens WHERE quando < ?", (desde,))
+        # E OS PEDIDOS QUE NINGUÉM CONFIRMOU. A rota que os cria é anônima:
+        # sem esta poda o arquivo cresceria para sempre, guardando o e-mail
+        # que cada um digitou.
+        cx.execute("DELETE FROM pedidos WHERE expira_em < ?", (self._iso(),))
         feitos = cx.execute("SELECT count(*) FROM origens WHERE origem_hash = ?",
                             (marca,)).fetchone()[0]
         if feitos >= PEDIDOS_POR_ORIGEM_HORA:
@@ -345,6 +349,17 @@ class Contas:
         if linha is None:
             return None
         return Conta(entidade, linha[0], bool(linha[1]), linha[2], linha[3])
+
+    def verificada_pelo_marcador(self, entidade: str,
+                                 cpf_hash: str) -> bool | None:
+        """`True`/`False` para a conta deste marcador de CPF; `None` se não
+        há conta. É a pergunta da SESSÃO, que nunca guardou o CPF em claro —
+        o marcador é o mesmo do portão, de propósito."""
+        with self._conectar() as cx:
+            linha = cx.execute(
+                "SELECT verificada FROM contas WHERE entidade = ? AND "
+                "cpf_hash = ?", (entidade, cpf_hash)).fetchone()
+        return None if linha is None else bool(linha[0])
 
     def verificar(self, entidade: str, cpf: str, *, como: str) -> None:
         if como not in PROVAS:

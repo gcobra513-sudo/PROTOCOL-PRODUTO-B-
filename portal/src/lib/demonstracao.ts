@@ -120,7 +120,7 @@ export function roteiroDaDemonstracao(acessos: AcessoDaDemo[], apelido: string):
       link: enderecoDaArea("area", apelido),
       botao: "Abrir a Minha área do filiado",
       mostrar: [
-        "A entrada sem senha: CPF e um código de seis números.",
+        "A entrada: aqui, pelo botão de exemplo. No portal de verdade o filiado cria a própria conta, com e-mail e senha.",
         "A Minha área: logo no topo, “Com quem está o seu caso” — o escritório, a situação e o que falta. Depois os documentos, as ações e os processos.",
         "Minhas ações: este filiado tem “Caminho aberto, já conferido” na ação de exemplo, com o período dele.",
         "Logo abaixo, a apuração preliminar e bruta, com o aviso do que ela não é. Toque em “Ver como a conta foi feita”.",
