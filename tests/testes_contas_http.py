@@ -263,6 +263,136 @@ def o_que_esperava_entra_quando_a_mesma_pessoa_e_verificada():
     checa(not estado.get("enviado"), f"ainda diz que espera: {estado}")
 
 
+def _gestor(cliente, entidade):
+    return H(te._token(cliente, GESTOR, entidade))
+
+
+def _mandar_identidade(cliente, token, corpo):
+    return cliente.post("/api/conta/identidade", headers=H(token),
+                        files=[("arquivo", ("rg.pdf", corpo, "application/pdf"))])
+
+
+@teste
+def a_verificacao_por_documento_de_ponta_a_ponta():
+    """A pessoa manda o documento; a máquina lê e aponta; o GESTOR confere.
+    Conferido, a conta vira verificada na hora, o que ela tinha enviado
+    entra no cadastro, e o documento de identidade é apagado."""
+    cliente, entidade, raiz = sindicato()
+    _, c = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
+    token = c.json()["token"]
+    _enviar(cliente, token, SEM_EMAIL)
+    token = cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": SEM_EMAIL, "senha": BOA}).json()["token"]
+
+    checa(_mandar_identidade(cliente, token, b"isto nao e pdf").status_code == 422,
+          "aceitou o que não é PDF")
+    doc = te._pdf(["CARTEIRA DE IDENTIDADE", "SEM EMAIL (CADASTRO DE EXEMPLO)",
+                   f"CPF {SEM_EMAIL[:3]}.{SEM_EMAIL[3:6]}.{SEM_EMAIL[6:9]}-{SEM_EMAIL[9:]}"])
+    r = _mandar_identidade(cliente, token, doc)
+    checa(r.status_code == 200 and r.json() == {"situacao": "esperando"},
+          f"envio do documento: {r.status_code} {r.text[:200]}")
+    estado = cliente.get("/api/conta/estado", headers=H(token)).json()
+    checa(estado.get("verificada") is False
+          and (estado.get("identidade") or {}).get("situacao") == "esperando",
+          f"a pessoa não vê que está em conferência: {estado}")
+
+    # Só o GESTOR vê a fila — nem a própria pessoa, nem gestor de outro lugar.
+    checa(cliente.get(f"/api/entidade/{entidade}/identidades",
+                      headers=H(token)).status_code in (401, 403),
+          "a conta não verificada abriu a fila do gestor")
+    g = _gestor(cliente, entidade)
+    fila = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g)
+    checa(fila.status_code == 200 and len(fila.json()["esperando"]) == 1,
+          f"a fila: {fila.status_code} {fila.text[:200]}")
+    item = fila.json()["esperando"][0]
+    checa(item["nome"] == "SEM EMAIL (CADASTRO DE EXEMPLO)"
+          and item["leitura"] == {"cpf": "confere", "nome": "confere"}
+          and SEM_EMAIL not in json.dumps(item) and item["id"],
+          f"o item da fila: {item}")
+    ver = cliente.post(f"/api/entidade/{entidade}/identidades/ver",
+                       headers=g, json={"id": item["id"]})
+    checa(ver.status_code == 200 and ver.content == doc
+          and ver.headers["content-type"] == "application/pdf",
+          f"o gestor não abriu o documento: {ver.status_code}")
+    checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
+                       json={"id": item["id"], "decisao": "talvez"}).status_code == 422,
+          "decisão fora da lista")
+    r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
+                     json={"id": item["id"], "decisao": "confere"})
+    checa(r.status_code == 200 and r.json().get("verificada") is True,
+          f"confere: {r.status_code} {r.text[:200]}")
+
+    # NA HORA, com a mesma sessão; o que esperava entrou; o RG foi apagado.
+    estado = cliente.get("/api/conta/estado", headers=H(token)).json()
+    checa(estado.get("verificada") is True and not estado.get("identidade"),
+          f"depois do confere: {estado}")
+    protocolo, nomes, espera = _guardado(raiz, entidade, SEM_EMAIL)
+    checa(bool(protocolo) and nomes == ["contribuicao-1.pdf"] and espera == [],
+          f"o que esperava não entrou: {(protocolo, nomes, espera)}")
+    from servidor import cofre
+    from servidor import entidades as mod
+    ent = mod.Cadastro(raiz).resolver(entidade)
+    checa(cofre.padrao(raiz).identidade(ent, SEM_EMAIL) is None,
+          "o documento de identidade continuou guardado depois de conferido")
+    checa(cliente.get(f"/api/entidade/{entidade}/identidades",
+                      headers=g).json()["esperando"] == [], "a fila não esvaziou")
+    checa(_mandar_identidade(cliente, token, doc).status_code == 409,
+          "conta já verificada mandou documento de novo")
+
+
+@teste
+def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
+    cliente, entidade, raiz = sindicato()
+    _, c = criar(cliente, entidade, SEM_EMAIL, "meu@exemplo.invalid")
+    token = c.json()["token"]
+    _mandar_identidade(cliente, token, te._pdf(["QUALQUER COISA"]))
+    g = _gestor(cliente, entidade)
+    item = cliente.get(f"/api/entidade/{entidade}/identidades",
+                       headers=g).json()["esperando"][0]
+    checa(item["leitura"] == {"cpf": "nao_achado", "nome": "nao_achado"},
+          f"leitura: {item['leitura']}")
+    checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
+                       json={"id": item["id"], "decisao": "nao_confere",
+                             "motivo": "texto livre sobre a pessoa"}).status_code == 422,
+          "motivo fora da lista fechada")
+    r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
+                     json={"id": item["id"], "decisao": "nao_confere",
+                           "motivo": "ilegivel"})
+    checa(r.status_code == 200 and r.json().get("verificada") is False,
+          f"recusa: {r.status_code} {r.text[:200]}")
+    estado = cliente.get("/api/conta/estado", headers=H(token)).json()
+    checa(estado.get("verificada") is False
+          and estado.get("identidade") == {"situacao": "recusada", "motivo": "ilegivel"},
+          f"a pessoa não ficou sabendo: {estado}")
+    from servidor import cofre
+    from servidor import entidades as mod
+    ent = mod.Cadastro(raiz).resolver(entidade)
+    checa(cofre.padrao(raiz).identidade(ent, SEM_EMAIL) is None,
+          "o documento recusado continuou guardado")
+    # E pode mandar outro.
+    checa(_mandar_identidade(cliente, token, te._pdf(["OUTRO"])).status_code == 200,
+          "não pôde mandar de novo")
+    # O INTRUSO manda o documento; a DONA assume o CPF; o clique antigo do
+    # gestor não verifica ninguém.
+    _, ci = criar(cliente, entidade, COM_EMAIL, "intruso@exemplo.invalid")
+    _mandar_identidade(cliente, ci.json()["token"], te._pdf(["X"]))
+    id_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
+               headers=g).json()["esperando"]
+               if i["nome"].startswith("COM EMAIL")][0]["id"]
+    te._confirmar_planilha(cliente, entidade, te._planilha([
+        (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", ""),
+        (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
+        (GESTOR, "GESTOR FILIADO (CADASTRO DE EXEMPLO)", "gestor@exemplo.org"),
+    ]))
+    _, cd = criar(cliente, entidade, COM_EMAIL, "dona@exemplo.invalid")
+    r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir",
+                     headers=_gestor(cliente, entidade),
+                     json={"id": id_dele, "decisao": "confere"})
+    estado = cliente.get("/api/conta/estado", headers=H(cd.json()["token"])).json()
+    checa(r.status_code == 404 and estado.get("verificada") is False,
+          f"o documento do intruso verificou a dona: {r.status_code} {estado}")
+
+
 @teste
 def sessao_de_conta_nunca_e_gestor():
     cliente, entidade, _ = sindicato()

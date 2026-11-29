@@ -170,6 +170,10 @@ export function App() {
   // o que falta em vez de quatro recusas.
   const [semVerificar, setSemVerificar] = useState(false);
   const [jaEnviou, setJaEnviou] = useState(0);
+  const [identidade, setIdentidade] = useState<
+    { situacao: "esperando" | "recusada"; motivo?: string } | null
+  >(null);
+  const [verDeNovo, setVerDeNovo] = useState(0);
   const [rascunho, setRascunho] = useState<Rascunho>(RASCUNHO_VAZIO);
   const [recibo, setRecibo] = useState<api.Recibo | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -280,6 +284,7 @@ export function App() {
       if (!vale) return;
       setSemVerificar(e !== null && e.conta && !e.verificada);
       setJaEnviou(e?.enviado?.arquivos.length ?? 0);
+      setIdentidade(e?.identidade ?? null);
     });
     void api.verPapeis(token).then((p) => {
       if (!vale) return;
@@ -292,6 +297,24 @@ export function App() {
     };
     // Só quando a SESSÃO muda: navegar depois não refaz a pergunta.
   }, [token]);
+
+  // A VERIFICAÇÃO ACONTECE FORA DESTA TELA — é o gestor quem confere. Então
+  // quem ainda não está verificada pergunta de novo a cada troca de tela (e
+  // logo depois de mandar o documento): no dia em que conferirem, a próxima
+  // tela que ela abrir já é a dela.
+  useEffect(() => {
+    if (!token || !semVerificar) return;
+    let vale = true;
+    void api.estadoDaConta(token).then((e) => {
+      if (!vale || e === null) return;
+      setSemVerificar(e.conta && !e.verificada);
+      setJaEnviou(e.enviado?.arquivos.length ?? 0);
+      setIdentidade(e.identidade);
+    });
+    return () => {
+      vale = false;
+    };
+  }, [tela, verDeNovo]);
 
   // SAIR. Encerra no servidor e esquece TUDO o que está na memória desta
   // página — o formulário, os anexos, o recibo. O rascunho guardado no
@@ -470,7 +493,9 @@ export function App() {
         ) : semVerificar && ["area", "acoes", "processos", "atendimento"].includes(tela) ? (
           // ANTES das áreas do filiado: a conta ainda não verificada vê o
           // que falta, em vez de quatro telas recusadas pelo servidor.
-          <ContaNaoVerificada jaEnviou={jaEnviou} onEnviar={() => irPara("cadastro")} />
+          <ContaNaoVerificada token={token} jaEnviou={jaEnviou} identidade={identidade}
+                              onMudou={() => setVerDeNovo((v) => v + 1)}
+                              onEnviar={() => irPara("cadastro")} />
         ) : tela === "acoes" ? (
           // `key={token}`: outra sessão é outra pessoa, e a área recomeça do
           // zero. Sem isso, o que a anterior viu ficaria na memória da área

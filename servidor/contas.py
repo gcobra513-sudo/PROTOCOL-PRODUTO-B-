@@ -154,6 +154,20 @@ CREATE INDEX IF NOT EXISTS ix_contagens ON contagens (tipo, chave, quando);
 -- documentos, no cofre, na área de espera) e não entra no cadastro de
 -- ninguém. `email` é o da conta que enviou: é ele que amarra o envio a quem
 -- o fez, e só a verificação de uma conta com o MESMO e-mail o libera.
+-- O PEDIDO DE VERIFICAÇÃO POR DOCUMENTO. O arquivo fica no cofre; aqui, a
+-- situação. `email` é o da conta que pediu — é ela, e só ela, que o "confere"
+-- do gestor verifica. `leitura` é o que a máquina leu do documento, para
+-- ajudar quem confere; nunca decide nada.
+CREATE TABLE IF NOT EXISTS identidades (
+    entidade TEXT NOT NULL,
+    cpf_hash TEXT NOT NULL,
+    email TEXT NOT NULL,
+    situacao TEXT NOT NULL,
+    motivo TEXT NOT NULL DEFAULT '',
+    leitura TEXT NOT NULL DEFAULT '{}',
+    quando TEXT NOT NULL,
+    PRIMARY KEY (entidade, cpf_hash)
+);
 CREATE TABLE IF NOT EXISTS envios (
     entidade TEXT NOT NULL,
     cpf_hash TEXT NOT NULL,
@@ -182,6 +196,22 @@ class SenhaFraca(ValueError):
 
 NAO_CONFERE = "CPF ou senha não conferem."
 CODIGO_NAO_VALE = "Este código não vale. Peça outro."
+
+
+#: Por que o documento não serviu. LISTA FECHADA: quem confere não escreve
+#: texto livre sobre uma pessoa.
+MOTIVOS_DA_RECUSA = ("ilegivel", "outra_pessoa", "nao_e_documento")
+
+
+@dataclass(frozen=True)
+class Identidade:
+    """O pedido de verificação por documento."""
+    cpf_hash: str
+    email: str
+    situacao: str           # "esperando" | "recusada"
+    motivo: str
+    leitura: dict
+    quando: str
 
 
 @dataclass(frozen=True)
@@ -259,7 +289,7 @@ def _abrir(caminho: pathlib.Path) -> sqlite3.Connection:
     return cx
 
 
-_TABELAS_DA_PESSOA = ("contas", "pedidos", "envios")
+_TABELAS_DA_PESSOA = ("contas", "pedidos", "envios", "identidades")
 
 
 def _apagar_do_marcador(cx, entidade: str, cpf_hash: str) -> int:
@@ -482,6 +512,10 @@ class Contas:
             # a mesma caixa de correio, provada de novo agora.)
             cx.execute("DELETE FROM envios WHERE entidade = ? AND "
                        "cpf_hash = ? AND email <> ?", (entidade, chave, email))
+            # O PEDIDO DE VERIFICAÇÃO morre sempre: é de uma conta que não
+            # existe mais, e o "confere" nele verificaria outra.
+            cx.execute("DELETE FROM identidades WHERE entidade = ? AND "
+                       "cpf_hash = ?", (entidade, chave))
             cx.execute(
                 "INSERT OR REPLACE INTO contas (entidade, cpf_hash, email, "
                 "senha, verificada, como_verificou, criada_em, serie) "
@@ -541,6 +575,82 @@ class Contas:
             return None
         return Conta(entidade, linha[0], bool(linha[1]), linha[2], linha[3],
                      linha[4])
+
+    # ------------------------------------- a verificação por documento
+
+    def pedir_identidade(self, entidade: str, cpf: str, leitura: dict) -> None:
+        chave = self._cpf(cpf)
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            conta = cx.execute(
+                "SELECT email, verificada FROM contas WHERE entidade = ? "
+                "AND cpf_hash = ?", (entidade, chave)).fetchone()
+            if conta is None or conta[1]:
+                cx.execute("COMMIT")
+                raise Recusa("Não há o que verificar.")
+            cx.execute(
+                "INSERT OR REPLACE INTO identidades (entidade, cpf_hash, "
+                "email, situacao, motivo, leitura, quando) "
+                "VALUES (?,?,?,'esperando','',?,?)",
+                (entidade, chave, conta[0], json.dumps(leitura), self._iso()))
+            cx.execute("COMMIT")
+
+    @staticmethod
+    def _identidade(linha) -> Identidade:
+        return Identidade(linha[0], linha[1], linha[2], linha[3],
+                          json.loads(linha[4]), linha[5])
+
+    _COLUNAS_DA_IDENTIDADE = "cpf_hash, email, situacao, motivo, leitura, quando"
+
+    def identidade_pelo_marcador(self, entidade: str,
+                                 cpf_hash: str) -> Identidade | None:
+        with self._conectar() as cx:
+            linha = cx.execute(
+                f"SELECT {self._COLUNAS_DA_IDENTIDADE} FROM identidades "
+                "WHERE entidade = ? AND cpf_hash = ?",
+                (entidade, cpf_hash)).fetchone()
+        return None if linha is None else self._identidade(linha)
+
+    def identidades_esperando(self, entidade: str) -> list[Identidade]:
+        with self._conectar() as cx:
+            linhas = cx.execute(
+                f"SELECT {self._COLUNAS_DA_IDENTIDADE} FROM identidades "
+                "WHERE entidade = ? AND situacao = 'esperando' "
+                "ORDER BY quando", (entidade,)).fetchall()
+        return [self._identidade(l) for l in linhas]
+
+    def recusar_identidade(self, entidade: str, cpf_hash: str,
+                           motivo: str) -> bool:
+        if motivo not in MOTIVOS_DA_RECUSA:
+            raise ValueError(f"motivo desconhecido: {motivo!r}")
+        with self._conectar() as cx:
+            return bool(cx.execute(
+                "UPDATE identidades SET situacao = 'recusada', motivo = ? "
+                "WHERE entidade = ? AND cpf_hash = ? AND "
+                "situacao = 'esperando'",
+                (motivo, entidade, cpf_hash)).rowcount)
+
+    def aceitar_identidade(self, entidade: str, cpf_hash: str) -> bool:
+        """O "confere" de quem olhou o documento. Verifica a conta que
+        PEDIU (a do mesmo e-mail), no mesmo comando — uma conta trocada
+        entre o pedido e o clique não sai verificada no lugar dela."""
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            pedido = cx.execute(
+                "SELECT email FROM identidades WHERE entidade = ? AND "
+                "cpf_hash = ? AND situacao = 'esperando'",
+                (entidade, cpf_hash)).fetchone()
+            feito = 0
+            if pedido is not None:
+                feito = cx.execute(
+                    "UPDATE contas SET verificada = 1, como_verificou = "
+                    "'documento' WHERE entidade = ? AND cpf_hash = ? AND "
+                    "email = ? AND verificada = 0",
+                    (entidade, cpf_hash, pedido[0])).rowcount
+                cx.execute("DELETE FROM identidades WHERE entidade = ? AND "
+                           "cpf_hash = ?", (entidade, cpf_hash))
+            cx.execute("COMMIT")
+        return bool(feito)
 
     # ------------------------------------------------- o envio que espera
 

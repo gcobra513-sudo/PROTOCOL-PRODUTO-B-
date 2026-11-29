@@ -703,6 +703,106 @@ function DocumentoParaLer({
  * filiado e fica com autor. Não é aviso de rodapé; é o que separa conferir
  * de preencher formulário.
  */
+/** QUEM MANDOU DOCUMENTO DE IDENTIDADE E ESPERA O "CONFERE". Fica no topo do
+ *  resumo, e só aparece quando há alguém: é uma fila que não pode ficar
+ *  escondida numa aba, porque enquanto ela não anda a pessoa não vê nada. */
+function IdentidadesAConferir({ entidade, token }: { entidade: string; token: string }) {
+  const [fila, setFila] = useState<api.IdentidadeNaFila[]>([]);
+  const [recusando, setRecusando] = useState("");
+  // SÓ DECIDE QUEM ABRIU. O "confere" é de quem olhou o documento; com os
+  // botões soltos, a frase da máquina viraria a conferência.
+  const [abertos, setAbertos] = useState<string[]>([]);
+  const [indo, setIndo] = useState("");
+  const [erro, setErro] = useState("");
+  const [versao, setVersao] = useState(0);
+
+  useEffect(() => {
+    void api.verIdentidades(entidade, token).then(setFila).catch(() => setFila([]));
+  }, [entidade, token, versao]);
+
+  if (!fila.length) return null;
+
+  async function abrir(id: string) {
+    setErro("");
+    // Aberta dentro do clique, antes da rede: depois, o navegador bloqueia.
+    const aba = window.open("", "_blank");
+    try {
+      const endereco = URL.createObjectURL(await api.abrirIdentidade(entidade, token, id));
+      if (aba) aba.location.href = endereco;
+      else window.location.href = endereco;
+      setTimeout(() => URL.revokeObjectURL(endereco), 10 * 60 * 1000);
+      setAbertos((a) => [...a, id]);
+    } catch (e) {
+      aba?.close();
+      setErro(e instanceof Error ? e.message : "não foi possível abrir");
+    }
+  }
+
+  async function decidir(id: string, decisao: "confere" | "nao_confere", motivo = "") {
+    setIndo(id);
+    setErro("");
+    try {
+      await api.decidirIdentidade(entidade, token, id, decisao, motivo);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível registrar");
+    } finally {
+      setIndo("");
+      setRecusando("");
+      setVersao((v) => v + 1);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-acento/30 bg-carta p-5 shadow-cartao" aria-label="Identidades a conferir">
+      <h2 className="text-lg font-semibold text-tinta">
+        {fila.length === 1 ? "1 pessoa espera" : `${fila.length} pessoas esperam`} a conferência da identidade
+      </h2>
+      <p className="mt-1 text-[15px] text-tinta/70">
+        Abra o documento, veja se é da pessoa, e marque — os botões liberam depois de abrir. Ela é avisada por e-mail.
+      </p>
+      <ul className="mt-4 space-y-3">
+        {fila.map((p) => {
+          const lido = api.leituraDita(p.leitura);
+          return (
+            <li key={p.id} className="rounded-lg border border-borda p-4">
+              <p className="font-semibold text-tinta">{p.nome}</p>
+              <p className={"mt-1 text-[15px] " + (lido.tom === "alerta" ? "font-medium text-alerta" : "text-tinta/75")}>
+                {lido.frase}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Botao tipo="secundario" tamanho="pequeno" onClick={() => void abrir(p.id)}>
+                  Abrir o documento
+                </Botao>
+                <Botao tipo="principal" tamanho="pequeno"
+                       disabled={indo === p.id || !abertos.includes(p.id)}
+                       onClick={() => void decidir(p.id, "confere")}>
+                  Confere
+                </Botao>
+                <Botao tipo="secundario" tamanho="pequeno"
+                       disabled={indo === p.id || !abertos.includes(p.id)}
+                       onClick={() => setRecusando(recusando === p.id ? "" : p.id)}>
+                  Não confere
+                </Botao>
+              </div>
+              {recusando === p.id ? (
+                <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Por que não confere">
+                  {api.MOTIVOS_DA_RECUSA.map(([motivo, rotulo]) => (
+                    <Botao key={motivo} tipo="secundario" tamanho="pequeno" disabled={indo === p.id}
+                           onClick={() => void decidir(p.id, "nao_confere", motivo)}>
+                      {rotulo}
+                    </Botao>
+                  ))}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {erro ? <p className="mt-3 text-[15px] text-alerta">{erro}</p> : null}
+    </section>
+  );
+}
+
 function FilaDeConferencia({
   entidade,
   token,
@@ -1812,6 +1912,10 @@ export function Painel({
     // `flex` e não `space-y`: é o que deixa as abas subirem para o topo no
     // telefone (`order-first`) sem mudar a ordem no computador.
     <div className="flex flex-col gap-6 [&>*]:min-w-0">
+      {/* ANTES DE TUDO: gente esperando o "confere" não vê nada até lá. */}
+      <div className={soNoResumo}>
+        <IdentidadesAConferir entidade={entidade} token={token} />
+      </div>
       {/* O PROTO, NO TOPO: era a quinta aba, e a diretoria não chegava
           até ela. A aba continua, para a conversa longa. */}
       <div className={soNoResumo}>
