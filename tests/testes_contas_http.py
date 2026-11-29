@@ -394,6 +394,54 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
 
 
 @teste
+def o_relogio_nao_conta_quem_e_filiado():
+    """AUDITORIA DE 29/11/2026, item 9. Com servidor de e-mail de verdade, o
+    pedido de código para um CPF do cadastro esperava o e-mail sair; para um
+    CPF de fora, respondia na hora. Mesma resposta, tempos diferentes."""
+    import time
+
+    from servidor import remetente
+
+    lento = []
+
+    def enviar_devagar(self, *a, **k):
+        time.sleep(1.5)
+        lento.append(1)
+
+    antigos = (remetente.PorSmtp.enviar, remetente.PorSmtp.conferir)
+    remetente.PorSmtp.enviar = enviar_devagar
+    remetente.PorSmtp.conferir = lambda self: None
+    try:
+        _n[0] += 1
+        entidade = f"demo-contas-{_n[0]}"
+        cliente, ent, raiz = te._servidor(entidade, ambiente={
+            "PROTOCOL_SMTP_HOST": "smtp.exemplo.invalid",
+            "PROTOCOL_SMTP_REMETENTE": "portal@exemplo.invalid"})
+        te._confirmar_planilha(cliente, entidade, te._planilha([
+            (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", "com@exemplo.invalid")]))
+
+        cliente.app.state.despacho.esperar()
+        antes = len(lento)          # os códigos do gestor, ao subir a planilha
+
+        def demora(caminho, corpo):
+            t0 = time.monotonic()
+            r = cliente.post(caminho, json={"entidade": entidade, **corpo})
+            return r.status_code, time.monotonic() - t0
+
+        for caminho, corpo in (
+                ("/api/acesso/codigo", {"cpf": COM_EMAIL}),
+                ("/api/conta/criar", {"cpf": COM_EMAIL, "senha": BOA,
+                                      "email": "outro@exemplo.invalid"})):
+            status, levou = demora(caminho, corpo)
+            checa(status == 202 and levou < 1.0,
+                  f"{caminho} esperou o e-mail sair: {status} em {levou:.2f}s")
+        cliente.app.state.despacho.esperar()
+        checa(len(lento) - antes == 2, f"os e-mails não saíram: {len(lento) - antes}")
+    finally:
+        remetente.PorSmtp.enviar, remetente.PorSmtp.conferir = antigos
+
+
+@teste
 def sessao_de_conta_nunca_e_gestor():
     cliente, entidade, _ = sindicato()
     # O gestor também é filiado, cria a conta dele — e ela é VERIFICADA

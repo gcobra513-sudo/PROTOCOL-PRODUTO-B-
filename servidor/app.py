@@ -55,6 +55,7 @@ from nucleo import dito, participacao, pendencia, teses
 from . import cofre as cofres
 from . import pdf_isolado
 from . import contas as contas_
+from . import despacho as despacho_
 from . import documentos_do_sindicato as lote
 from . import (
     acervo,
@@ -442,6 +443,18 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         else remetente.ParaArquivo(cfg.raiz)
     )
 
+    # O E-MAIL DO CÓDIGO SAI POR FORA DO PEDIDO quando há servidor de e-mail
+    # de verdade: o tempo de resposta não pode dizer se o CPF é do cadastro
+    # (`despacho.py`). Com o remetente de arquivo, do ensaio, a escrita é
+    # local e fica onde está.
+    despacho = despacho_.Despacho() if cfg.tem_remetente else None
+
+    def _despachar(entregar) -> None:  # noqa: ANN001
+        if despacho is None:
+            entregar()
+        else:
+            despacho.mandar(entregar)
+
     if cfg.semente_demo:
         # Onde o disco não é persistente, a entidade de demonstração some a
         # cada reinício e a página sobe sem ninguém poder entrar. A semente
@@ -508,6 +521,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     app.state.cadastro = cadastro
     app.state.portao = portao
     app.state.contas = contas
+    app.state.despacho = despacho
 
     if cfg.origens:
         app.add_middleware(
@@ -877,7 +891,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         portao.anotar_destino(ent.apelido, cpf, codigo, destino)
 
         try:
-            correio.enviar(destino, codigo, ent.nome, MINUTOS_DO_CODIGO)
+            _despachar(lambda: correio.enviar(
+                destino, codigo, ent.nome, MINUTOS_DO_CODIGO))
         except Exception as falha:  # noqa: BLE001
             # FALHA DE ENTREGA NÃO VIRA STATUS, e isto é a correção de um
             # oráculo de filiação.
@@ -1021,8 +1036,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
     def _mandar_codigo(ent, destino: str, codigo: str, marca: str) -> None:
         try:
-            correio.enviar(destino, codigo, ent.nome,
-                           contas_.MINUTOS_DO_CODIGO)
+            _despachar(lambda: correio.enviar(
+                destino, codigo, ent.nome, contas_.MINUTOS_DO_CODIGO))
         except Exception as falha:  # noqa: BLE001
             # Só o TIPO: o texto de uma recusa de SMTP traz o endereço.
             log.error("falha ao enviar código de conta ent=%s cpf=%s: %s",
