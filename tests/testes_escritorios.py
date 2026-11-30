@@ -713,6 +713,62 @@ def teste_a_inscricao_tem_prazo_e_o_filiado_escolhe():
     print("  ok     abrir com prazo, inscrever até o dia, sair, prorrogar, encerrar")
 
 
+def teste_o_escritorio_propoe_e_o_sindicato_libera():
+    """DECISÃO DE 30/11/2026. Quem sabe que vai entrar com a ação, e até
+    quando, é o ESCRITÓRIO: ele propõe a inscrição. Mas quem fala com o
+    filiado é o sindicato: enquanto o gestor não libera, nenhum filiado vê
+    nada, e ninguém se inscreve."""
+    secao("a proposta do escritório")
+    from servidor import chamadas
+
+    pasta = pasta_nova()
+    base = lambda: {A, B}  # noqa: E731
+    def propor(**mais):
+        return chamadas.propor(pasta, **{
+            "referencia": "STJ-T1", "trilha": "ajuizar", "rotulo": "STJ, Tema 1",
+            "escritorio": "exemplo-a", "ate": "2026-12-20", "quem": "adv",
+            "hoje": "2026-11-30", **mais})
+
+    p = propor()
+    checa(p.situacao == "proposta" and not p.aberta_em("2026-12-01"),
+          f"a proposta já nasceu aberta: {p}")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.inscrever(
+        pasta, p.id, A, base_de=base, hoje="2026-12-01")),
+          "INSCREVEU NUMA PROPOSTA QUE O SINDICATO NÃO LIBEROU")
+    checa(_recusa_de(chamadas.Recusada, propor),
+          "o mesmo escritório propôs duas vezes a mesma tese")
+    checa(_recusa_de(chamadas.Recusada, lambda: propor(ate="2026-11-01")), "proposta com prazo vencido")
+    # Outro escritório pode propor a mesma tese: o sindicato escolhe.
+    outra = propor(escritorio="exemplo-b")
+
+    # LIBERAR: vira inscrição aberta, e a do outro não pode abrir junto.
+    aberta = chamadas.liberar(pasta, p.id, quem="gestor", hoje="2026-12-01")
+    checa(aberta.situacao == "aberta" and aberta.aberta_em("2026-12-01")
+          and chamadas.inscrever(pasta, p.id, A, base_de=base, hoje="2026-12-01") is True,
+          f"liberada e não abriu: {aberta}")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.liberar(
+        pasta, outra.id, quem="gestor", hoje="2026-12-01")),
+          "duas inscrições abertas para a mesma tese")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.liberar(
+        pasta, p.id, quem="gestor", hoje="2026-12-01")), "liberou duas vezes")
+    # NÃO LIBERAR: a proposta morre, e não volta sozinha.
+    recusada = chamadas.nao_liberar(pasta, outra.id)
+    checa(recusada.situacao == "recusada" and not recusada.aberta_em("2026-12-01")
+          and _recusa_de(chamadas.Recusada, lambda: chamadas.liberar(
+              pasta, outra.id, quem="gestor", hoje="2026-12-01")),
+          "a proposta recusada foi liberada depois")
+    # PROPOSTA QUE VENCEU ESPERANDO não é liberada com a data velha.
+    velha = propor(referencia="STJ-T2", rotulo="STJ, Tema 2", ate="2026-12-05")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.liberar(
+        pasta, velha.id, quem="gestor", hoje="2026-12-06")),
+          "liberou uma proposta cujo prazo já passou")
+    checa({c.id: c.situacao for c in chamadas.do_escritorio(pasta, "exemplo-a")}
+          == {p.id: "aberta", velha.id: "proposta"}
+          and [c.id for c in chamadas.do_escritorio(pasta, "exemplo-b")] == [outra.id],
+          "o escritório não vê só as dele")
+    print("  ok     proposta não aparece nem inscreve; o sindicato libera ou não")
+
+
 def _recusa_de(tipo, fazer) -> bool:
     try:
         fazer()
@@ -722,6 +778,7 @@ def _recusa_de(tipo, fazer) -> bool:
 
 
 TESTES.append(teste_a_inscricao_tem_prazo_e_o_filiado_escolhe)
+TESTES.append(teste_o_escritorio_propoe_e_o_sindicato_libera)
 
 
 def main() -> int:

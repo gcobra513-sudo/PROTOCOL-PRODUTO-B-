@@ -99,13 +99,30 @@ function Pendencias({ grupos }: { grupos: api.GrupoDePendencia[] }) {
   );
 }
 
-function Acoes({ acoes }: { acoes: api.AcaoDoFiliado[] }) {
+function Acoes({ acoes, semCadastro, onCadastrar }: {
+  acoes: api.AcaoDoFiliado[];
+  /** A pessoa ainda não enviou o cadastro: não há o que cruzar AINDA. */
+  semCadastro: boolean;
+  onCadastrar?: () => void;
+}) {
   return (
     <Cartao
       titulo="De quais ações você faz parte"
       explicacao="Uma ação coletiva alcança uma carreira, num período. O que decide é o cruzamento do seu tempo de filiação com o período dela — por isso os comprovantes de contribuição valem tanto."
     >
-      {acoes.length === 0 ? (
+      {acoes.length === 0 && semCadastro ? (
+        // NÃO É "não há ação para a sua categoria": é que ela ainda não
+        // mandou o cadastro, e dizer a primeira coisa a faria desistir.
+        <>
+          <Aviso tom="neutro">
+            Para sabermos de quais ações você faz parte, falta o seu cadastro com os
+            documentos.
+          </Aviso>
+          {onCadastrar ? (
+            <Botao tipo="principal" onClick={onCadastrar}>Enviar meu cadastro</Botao>
+          ) : null}
+        </>
+      ) : acoes.length === 0 ? (
         <Aviso tom="neutro">
           Ainda não há ação cadastrada para a sua categoria. Isso não quer
           dizer que você não tenha direito a nada — quer dizer que não há o
@@ -257,10 +274,12 @@ function Convites({
   convites,
   token,
   onMudou,
+  onCadastrar,
 }: {
   convites: api.Convite[];
   token: string;
   onMudou: () => void;
+  onCadastrar?: () => void;
 }) {
   const [indo, setIndo] = useState("");
   const [erro, setErro] = useState("");
@@ -307,9 +326,27 @@ function Convites({
               </ul>
             </div>
           ) : null}
+          {c.inscrito && c.sem_cadastro ? (
+            // INSCREVER-SE NÃO BASTA: sem o cadastro o escritório não tem o
+            // que analisar. É o próximo passo, e tem o mesmo prazo.
+            <div className="mt-4 space-y-3">
+              <Aviso tom="alerta">
+                <strong>Falta enviar o seu cadastro com os documentos</strong>
+                {c.aberta ? <> — até {api.diaDito(c.ate)}.</> : "."} Sem eles o escritório não tem
+                como analisar o seu caso.
+              </Aviso>
+              {onCadastrar ? (
+                <Botao tipo="principal" onClick={onCadastrar}>Enviar meus documentos</Botao>
+              ) : null}
+            </div>
+          ) : null}
           {c.inscrito ? (
             <div className="mt-4 flex flex-wrap items-center gap-3">
-              <Aviso tom="bom">Inscrição feita. O escritório já vê os seus documentos e o seu contato.</Aviso>
+              <Aviso tom="bom">
+                {c.sem_cadastro
+                  ? "Inscrição feita."
+                  : "Inscrição feita. O escritório já vê os seus documentos e o seu contato."}
+              </Aviso>
               <button type="button" disabled={indo === c.id} onClick={() => void fazer(c.id, true)}
                       className="min-h-[44px] text-[15px] font-medium text-tinta/70 underline">
                 Sair desta inscrição
@@ -338,6 +375,7 @@ export function MinhasAcoes({
   token,
   onToken,
   onSessaoMorta,
+  onCadastrar,
 }: {
   entidade: string;
   /** A sessão é do `App`, e vale em todas as áreas: vazio = ninguém entrou. */
@@ -345,6 +383,8 @@ export function MinhasAcoes({
   onToken: (token: string, cpf: string) => void;
   /** O servidor não aceita mais esta sessão: a tela volta ao portão. */
   onSessaoMorta: () => void;
+  /** Leva ao cadastro SEM recarregar a página (a sessão mora nela). */
+  onCadastrar?: () => void;
 }) {
   const [dados, setDados] = useState<api.MinhasAcoes | null>(null);
   const [erro, setErro] = useState("");
@@ -396,7 +436,7 @@ export function MinhasAcoes({
       {/* O CONVITE VEM PRIMEIRO: tem prazo, e é a única coisa desta tela
           que pede uma decisão da pessoa. */}
       <Convites convites={dados.inscricoes ?? []} token={token}
-                onMudou={() => setVersao((v) => v + 1)} />
+                onMudou={() => setVersao((v) => v + 1)} onCadastrar={onCadastrar} />
       <Cartao
         titulo={dados.filiado ? `Olá, ${dados.filiado}` : "Minhas ações"}
         explicacao={resumo(dados.acoes, doFiliado)}
@@ -414,7 +454,7 @@ export function MinhasAcoes({
 
       <ComQuemEsta casos={dados.encaminhamentos ?? []} />
       <Pendencias grupos={dados.pendencias} />
-      <Acoes acoes={dados.acoes} />
+      <Acoes acoes={dados.acoes} semCadastro={!dados.filiado} onCadastrar={onCadastrar} />
       <Trilha
         trilha="executar"
         oportunidades={dados.oportunidades.filter(

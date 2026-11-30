@@ -135,6 +135,15 @@ function pendencias(
 
 /** Os links entre as áreas. Sem eles, cada uma só se alcança digitando o
  *  endereço — e ninguém digita. */
+/** "30/11/2026, às 15:34", de um instante em formato de máquina. Quem lê é
+ *  a pessoa, e "2026-11-30T18:34:15+00:00" não é data para ninguém — ainda
+ *  por cima no horário de Londres. */
+function quandoDito(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.toLocaleDateString("pt-BR")}, às ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
 export function App() {
   const apelido = useMemo(() => api.entidadeDoLink(), []);
   // A ÁREA É ESTADO, não endereço lido uma vez: trocar de área não recarrega
@@ -501,7 +510,8 @@ export function App() {
           // zero. Sem isso, o que a anterior viu ficaria na memória da área
           // e piscaria na tela da próxima até a consulta nova voltar.
           <MinhasAcoes key={token} entidade={apelido} token={token}
-                       onToken={entrou} onSessaoMorta={sessaoMorta} />
+                       onToken={entrou} onSessaoMorta={sessaoMorta}
+                       onCadastrar={() => irPara("cadastro")} />
         ) : tela === "processos" ? (
           <MeusProcessos key={token} entidade={apelido} token={token}
                          onToken={entrou} onSessaoMorta={sessaoMorta} />
@@ -563,7 +573,7 @@ export function App() {
                 {recibo.protocolo}
               </p>
               <p className="mt-3 text-sm text-tinta/70">
-                Recebido em {recibo.recebido_em}. Documentos:{" "}
+                Recebido em {quandoDito(recibo.recebido_em)}. Documentos:{" "}
                 {Object.keys(recibo.arquivos).length}.
               </p>
             </div>

@@ -626,6 +626,8 @@ export interface Convite {
   enquadra: boolean;
   /** O que depende dela mandar. */
   falta: string[];
+  /** A pessoa ainda não enviou o cadastro: inscrever-se não basta. */
+  sem_cadastro?: boolean;
 }
 
 /** Entra numa inscrição aberta, ou sai dela. */
@@ -1789,10 +1791,35 @@ export interface InscricaoAberta {
   escritorio: { id: string; nome: string };
   aberta: boolean;
   encerrada: boolean;
+  /** "proposta" (o escritório pediu e o sindicato ainda não liberou),
+   *  "aberta" ou "recusada". */
+  situacao: string;
   inscritos: number;
   /** Quantos da base a tese ou ação alcança. */
   podem: number;
 }
+
+/** O que o ESCRITÓRIO propôs num sindicato, e em que pé está. */
+export interface PropostaDoEscritorio {
+  id: string;
+  referencia: string;
+  rotulo: string;
+  ate: string;
+  situacao: string;
+  aberta: boolean;
+  encerrada: boolean;
+  inscritos: number;
+}
+
+export const verPropostas = (apelido: string, token: string) =>
+  comSessao<{ chamadas: PropostaDoEscritorio[]; opcoes: { referencia: string; rotulo: string }[] }>(
+    `${ent(apelido)}/escritorio/chamadas`, token, "não foi possível abrir as inscrições",
+  );
+
+export const manterPropostas = (apelido: string, token: string, corpo: Record<string, unknown>) =>
+  comSessao<{ id: string; situacao: string }>(
+    `${ent(apelido)}/escritorio/chamadas`, token, "não foi possível gravar", corpo,
+  );
 
 export interface VisaoDasInscricoes {
   chamadas: InscricaoAberta[];

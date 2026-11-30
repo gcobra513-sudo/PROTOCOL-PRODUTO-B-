@@ -5782,6 +5782,24 @@ def teste_a_inscricao_de_ponta_a_ponta():
     r = cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil())
     checa(r.status_code == 200 and r.json() == {"inscrito": True},
           f"inscrever: {r.status_code} {r.text[:200]}")
+    # QUEM NUNCA ENVIOU O CADASTRO também se inscreve — e a tela dele diz
+    # com quem o caso está, e que falta mandar os documentos. (Achado no
+    # percurso de 30/11/2026: o Proto dizia "o sindicato ainda não
+    # encaminhou nenhum caso seu" a quem tinha acabado de se inscrever.)
+    r = cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil(C_PLAN))
+    checa(r.status_code == 200, f"inscrever sem cadastro: {r.status_code} {r.text[:200]}")
+    dele = cliente.get("/api/minhas-acoes", headers=fil(C_PLAN)).json()
+    checa(dele["inscricoes"][0]["inscrito"] is True and dele["inscricoes"][0]["sem_cadastro"] is True
+          and [e["escritorio"] for e in dele.get("encaminhamentos") or []]
+          == ["Escritório de Exemplo A (fictício)"],
+          f"quem se inscreveu sem cadastro não vê com quem está: {str(dele)[:400]}")
+    checa(cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"][0]["sem_cadastro"] is False,
+          "quem tem cadastro foi tratado como sem")
+    resposta = cliente.post("/api/atendimento", json={"pergunta": "com quem está o meu caso?"},
+                            headers=fil(C_PLAN)).json()
+    checa("Escritório de Exemplo A" in " ".join(resposta["resposta"]),
+          f"o Proto não sabe do caso de quem se inscreveu sem cadastro: {resposta['resposta']}")
+    cliente.post("/api/inscricao", json={"chamada": ident, "sair": True}, headers=fil(C_PLAN))
     checa(cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"][0]["inscrito"] is True,
           "depois de se inscrever, a tela não diz")
     # VIROU CASO DO ESCRITÓRIO DA INSCRIÇÃO — e só dele.
@@ -5815,6 +5833,97 @@ def teste_a_inscricao_de_ponta_a_ponta():
     checa(cliente.post("/api/inscricao", json={"chamada": "0" * 16}, headers=fil()).status_code == 422,
           "inscrição inexistente")
     print("  ok     abrir, convidar, inscrever, virar caso do escritório, sair, encerrar")
+
+
+def teste_o_escritorio_propoe_a_inscricao_e_o_gestor_libera():
+    """DECISÃO DE 30/11/2026, pelas portas de quem usa: o escritório propõe
+    (tese e data), o gestor é avisado e libera, e SÓ ENTÃO o filiado vê o
+    convite. O escritório só propõe onde é parceiro, e só vê as dele."""
+    import datetime as dt
+
+    from servidor import remetente
+
+    entidade = "demo-prop-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_escritorios(ent, raiz)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    do_esc = f"/api/entidade/{entidade}/escritorio/chamadas"
+    do_sind = f"/api/entidade/{entidade}/chamadas"
+    adv_a = lambda: _de(cliente, ADV_A, entidade)  # noqa: E731
+    adv_b = lambda: _de(cliente, ADV_B, entidade)  # noqa: E731
+    g = lambda: _gestor(cliente, entidade)  # noqa: E731
+    fil = lambda: _de(cliente, A, entidade)  # noqa: E731
+    ate = (dt.date.today() + dt.timedelta(days=15)).isoformat()
+    proposta = {"ato": "propor", "referencia": "GIFA-2006", "ate": ate}
+
+    checa(cliente.post(do_esc, json=proposta).status_code == 401
+          and cliente.post(do_esc, json=proposta, headers=fil()).status_code == 403
+          and cliente.post(do_esc, json=proposta, headers=g()).status_code == 403,
+          "quem não é do escritório propôs")
+    idos = []
+    original = remetente.ParaArquivo.enviar_mensagem
+    remetente.ParaArquivo.enviar_mensagem = (
+        lambda self, destino, assunto, corpo: idos.append((destino, assunto + " " + corpo)))
+    try:
+        r = cliente.post(do_esc, json=proposta, headers=adv_a())
+        checa(r.status_code == 200 and r.json()["situacao"] == "proposta",
+              f"propor: {r.status_code} {r.text[:200]}")
+        ident = r.json()["id"]
+        checa(any(d == "gestor@exemplo.org" for d, _ in idos),
+              f"o gestor não foi avisado da proposta: {[d for d, _ in idos]}")
+        checa(not any(A in t for _, t in idos), "o aviso levou CPF")
+        checa(cliente.post(do_esc, json={**proposta, "referencia": "NAO-EXISTE"},
+                           headers=adv_a()).status_code == 422, "propôs tese fora do catálogo")
+
+        # ENQUANTO O GESTOR NÃO LIBERA: o filiado não vê, e não se inscreve.
+        checa(cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"] == [],
+              "O FILIADO VIU UMA PROPOSTA QUE O SINDICATO NÃO LIBEROU")
+        checa(cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil()).status_code == 422,
+              "o filiado se inscreveu numa proposta")
+        # CADA ESCRITÓRIO VÊ AS DELE; o gestor vê todas, com a situação.
+        dele = cliente.get(do_esc, headers=adv_a()).json()
+        checa([c["situacao"] for c in dele["chamadas"]] == ["proposta"]
+              and any(o["referencia"] == "GIFA-2006" for o in dele["opcoes"]),
+              f"o escritório não vê a própria proposta: {dele}")
+        checa(cliente.get(do_esc, headers=adv_b()).json()["chamadas"] == [],
+              "um escritório viu a proposta do outro")
+        visto = cliente.get(do_sind, headers=g()).json()["chamadas"]
+        checa(visto[0]["id"] == ident and visto[0]["situacao"] == "proposta"
+              and visto[0]["aberta"] is False, f"o gestor não vê a proposta: {visto}")
+        # SÓ O GESTOR LIBERA — o escritório não libera a própria proposta.
+        checa(cliente.post(do_sind, json={"ato": "liberar", "id": ident},
+                           headers=adv_a()).status_code == 403, "O ESCRITÓRIO LIBEROU A PRÓPRIA PROPOSTA")
+        idos.clear()
+        r = cliente.post(do_sind, json={"ato": "liberar", "id": ident}, headers=g())
+        checa(r.status_code == 200 and r.json()["situacao"] == "aberta",
+              f"liberar: {r.status_code} {r.text[:200]}")
+        checa(any(d == "a@exemplo-a.invalid" for d, _ in idos),
+              f"o escritório não soube que foi liberada: {[d for d, _ in idos]}")
+    finally:
+        remetente.ParaArquivo.enviar_mensagem = original
+
+    convites = cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"]
+    checa(len(convites) == 1 and convites[0]["id"] == ident and convites[0]["ate"] == ate,
+          f"liberada, e o filiado não vê: {convites}")
+    checa(cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil()).status_code == 200,
+          "liberada, e o filiado não se inscreve")
+    checa(cliente.get(do_esc, headers=adv_a()).json()["chamadas"][0]["inscritos"] == 1,
+          "o escritório não vê quantos se inscreveram na dele")
+
+    # NÃO LIBERAR, e o escritório DESISTIR da própria proposta.
+    r = cliente.post(do_esc, json={"ato": "propor", "referencia": "GIFA-2006", "ate": ate},
+                     headers=adv_b())
+    checa(r.status_code == 422, f"propôs com uma inscrição aberta para a mesma tese: {r.status_code}")
+    cliente.post(do_sind, json={"ato": "encerrar", "id": ident}, headers=g())
+    outra = cliente.post(do_esc, json=proposta, headers=adv_b()).json()["id"]
+    checa(cliente.post(do_esc, json={"ato": "desistir", "id": outra}, headers=adv_a()).status_code == 404,
+          "um escritório desistiu da proposta do outro")
+    checa(cliente.post(do_sind, json={"ato": "nao_liberar", "id": outra}, headers=g()).json()["situacao"]
+          == "recusada", "não liberar")
+    terceira = cliente.post(do_esc, json=proposta, headers=adv_b()).json()["id"]
+    checa(cliente.post(do_esc, json={"ato": "desistir", "id": terceira}, headers=adv_b()).json()["situacao"]
+          == "recusada", "o escritório desistir da própria proposta")
+    print("  ok     o escritório propõe, o gestor libera, e só então o filiado vê")
 
 
 def teste_o_painel_mostra_o_rol_de_cada_acao():
@@ -6169,6 +6278,7 @@ TESTES = [
     teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu,
     teste_o_calculo_em_outro_processo_da_o_mesmo_resultado,
     teste_a_inscricao_de_ponta_a_ponta,
+    teste_o_escritorio_propoe_a_inscricao_e_o_gestor_libera,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

@@ -1827,10 +1827,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """Com qual escritório está cada caso DESTA pessoa, em que situação,
         e o que falta — nas palavras dela, não nos códigos do sistema."""
         pasta = ent.pasta(cfg.raiz)
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo
-        )
-        rotulos = {a.id: a.rotulo for a in catalogo.acoes}
+        # COM AS INSCRIÇÕES: quem se inscreveu para um TEMA vira caso por
+        # ele, e o rótulo do tema não está entre as ações coletivas.
+        rotulos = _rotulos_das_acoes(ent)
         saida = []
         for caso in escritorios.de_cpf(pasta, cpf):
             dono = escritorios.por_id(pasta, caso.escritorio)
@@ -1898,7 +1897,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "pendencias": _pendencias_vazias(),
             # OS CONVITES: inscrição aberta pelo sindicato para uma tese ou
             # ação que alcança esta pessoa — tenha ela se cadastrado ou não.
-            "inscricoes": _convites_do_filiado(ent, sessao),
+            "inscricoes": _convites_do_filiado(ent, sessao, bool(linhas)),
+            # COM QUEM O CASO ESTÁ — também para quem ainda não enviou o
+            # cadastro: quem se inscreve numa inscrição aberta vira caso de
+            # um escritório antes de mandar documento.
+            "encaminhamentos": _encaminhamentos_do_filiado(
+                ent, _cpf_da_sessao(ent, sessao)),
         }
 
         if not linhas:
@@ -3034,7 +3038,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                           lidos)
         return list(pessoas[0].oportunidades) if pessoas else []
 
-    def _convites_do_filiado(ent: entidades.Entidade, sessao) -> list[dict]:
+    def _convites_do_filiado(ent: entidades.Entidade, sessao,
+                             tem_cadastro: bool = True) -> list[dict]:
         pasta = ent.pasta(cfg.raiz)
         todas_ = chamadas.todas(pasta)
         if not todas_:
@@ -3065,6 +3070,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "ate": c.ate, "aberta": c.aberta_em(hoje),
                 "inscrito": inscrito,
                 "enquadra": bool(o is not None and o.veredicto == motor.PODE),
+                # QUEM AINDA NÃO ENVIOU O CADASTRO precisa saber que a
+                # inscrição não basta: faltam os documentos, até o prazo.
+                "sem_cadastro": not tem_cadastro,
                 # O QUE DEPENDE DELA para a resposta sair — é o que mandar
                 # até o prazo.
                 "falta": ([f.o_que for f in o.falta
@@ -3131,6 +3139,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "escritorio": {"id": c.escritorio,
                                "nome": nomes.get(c.escritorio, "(retirado)")},
                 "aberta": c.aberta_em(hoje), "encerrada": c.encerrada,
+                "situacao": c.situacao,
                 "inscritos": len(chamadas.inscritos(pasta, c.id)),
                 "podem": alcance.get(c.referencia, 0),
             } for c in reversed(todas_)],
@@ -3169,11 +3178,109 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                        str(corpo.get("ate") or ""))
             elif ato == "encerrar":
                 c = chamadas.encerrar(pasta, ident)
+            elif ato == "liberar":
+                # É AQUI que a proposta do escritório passa a aparecer para
+                # os filiados: quem fala com eles é o sindicato.
+                c = chamadas.liberar(pasta, ident, quem=quem)
+                log.info("proposta de inscrição liberada ent=%s ref=%s",
+                         ent.apelido, c.referencia)
+                _avisar_o_escritorio_da_proposta(ent, c, liberada=True)
+            elif ato == "nao_liberar":
+                c = chamadas.nao_liberar(pasta, ident)
+                _avisar_o_escritorio_da_proposta(ent, c, liberada=False)
             else:
                 raise _problema(422, "pedido que não existe")
         except chamadas.Recusada as e:
             raise _problema(422, str(e)) from None
-        return {"id": c.id, "ate": c.ate, "encerrada": c.encerrada}
+        return {"id": c.id, "ate": c.ate, "encerrada": c.encerrada,
+                "situacao": c.situacao}
+
+    def _avisar_o_escritorio_da_proposta(ent: entidades.Entidade, c, *,
+                                         liberada: bool) -> None:
+        """Sem nome de filiado: diz o que o sindicato decidiu."""
+        dele = escritorios.por_id(ent.pasta(cfg.raiz), c.escritorio)
+        for destino in sorted(set((dele.pessoas if dele else {}).values())):
+            _despachar(lambda d=destino: correio.enviar_mensagem(
+                d, f"{ent.nome}: inscrição "
+                   + ("liberada" if liberada else "não liberada"),
+                f"O {ent.nome} "
+                + (f"liberou a inscrição que o seu escritório propôs para "
+                   f"{c.rotulo}, aberta até {c.ate[8:]}/{c.ate[5:7]}/{c.ate[:4]}. "
+                   f"Os filiados alcançados já veem o convite, e quem se "
+                   f"inscrever aparece entre os seus casos."
+                   if liberada else
+                   f"não liberou a inscrição que o seu escritório propôs "
+                   f"para {c.rotulo}. Fale com o sindicato.")))
+
+    @app.get("/api/entidade/{apelido}/escritorio/chamadas")
+    def ver_propostas_do_escritorio(apelido: str, pedido: Request) -> dict:
+        """Para o ESCRITÓRIO: as inscrições que ELE propôs neste sindicato,
+        em que pé está cada uma e quantos se inscreveram — e para o quê ele
+        pode propor. Não vê as dos outros escritórios."""
+        ent, dele = _do_escritorio(apelido, pedido)
+        _auditar(ent, "ver_propostas_do_escritorio",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        pasta = ent.pasta(cfg.raiz)
+        hoje = chamadas._hoje()
+        return {
+            "chamadas": [{
+                "id": c.id, "referencia": c.referencia, "rotulo": c.rotulo,
+                "ate": c.ate, "situacao": c.situacao,
+                "aberta": c.aberta_em(hoje), "encerrada": c.encerrada,
+                "inscritos": len(chamadas.inscritos(pasta, c.id)),
+            } for c in reversed(chamadas.do_escritorio(pasta, dele.id))],
+            "opcoes": list(_opcoes_de_inscricao(ent).values()),
+        }
+
+    @app.post("/api/entidade/{apelido}/escritorio/chamadas")
+    def propor_inscricao(apelido: str, pedido: Request,
+                         corpo: dict = Body(default_factory=dict)) -> dict:
+        """O ESCRITÓRIO PROPÕE; QUEM LIBERA É O SINDICATO. A proposta não
+        aparece para filiado nenhum até o gestor liberar. O escritório é o
+        DA SESSÃO — ele não propõe em nome de outro —, e a tese sai do
+        catálogo deste sindicato."""
+        ent, dele = _do_escritorio(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        pasta = ent.pasta(cfg.raiz)
+        ato = str(corpo.get("ato") or "")
+        _auditar(ent, f"proposta_{ato}"[:40], quem_hash=quem)
+        try:
+            if ato == "propor":
+                opcao = _opcoes_de_inscricao(ent).get(
+                    str(corpo.get("referencia") or ""))
+                if opcao is None:
+                    raise _problema(422, "isto não está entre as teses e "
+                                         "ações deste sindicato")
+                c = chamadas.propor(
+                    pasta, referencia=opcao["referencia"],
+                    trilha=opcao["trilha"], rotulo=opcao["rotulo"],
+                    escritorio=dele.id, ate=str(corpo.get("ate") or ""),
+                    quem=quem)
+                # O GESTOR É AVISADO: a proposta só anda se ele souber.
+                destinos = sorted(set(
+                    rol.carregar_gestores(pasta).por_cpf.values()))
+                onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=parceiros"
+                        if cfg.portal else "o portal, em Escritórios parceiros")
+                for destino in destinos:
+                    _despachar(lambda d=destino: correio.enviar_mensagem(
+                        d, f"{ent.nome}: proposta de inscrição a liberar",
+                        f"O escritório {dele.nome} propôs abrir inscrição "
+                        f"para {c.rotulo}, até "
+                        f"{c.ate[8:]}/{c.ate[5:7]}/{c.ate[:4]}.\n\n"
+                        f"Nenhum filiado vê o convite enquanto o sindicato "
+                        f"não liberar. Para liberar ou não, abra {onde}."))
+            elif ato == "desistir":
+                c = next((x for x in chamadas.do_escritorio(pasta, dele.id)
+                          if x.id == str(corpo.get("id") or "")), None)
+                if c is None:
+                    raise _problema(404, "esta proposta não é deste "
+                                         "escritório")
+                c = chamadas.nao_liberar(pasta, c.id)
+            else:
+                raise _problema(422, "pedido que não existe")
+        except chamadas.Recusada as e:
+            raise _problema(422, str(e)) from None
+        return {"id": c.id, "ate": c.ate, "situacao": c.situacao}
 
     @app.get("/api/entidade/{apelido}/escritorios")
     def ver_escritorios(apelido: str, pedido: Request) -> dict:
