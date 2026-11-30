@@ -887,6 +887,55 @@ def a_lembranca_morre_com_o_apagamento_e_tem_validade():
         acesso._agora = original
 
 
+@teste
+def a_lembranca_nao_sobra_para_o_proximo_do_aparelho():
+    """Revisão de 30/11/2026. Quem marcou "continuar conectado" e depois
+    OUTRA pessoa entrou no mesmo navegador (sem marcar, ou por código): a
+    lembrança da primeira ficava valendo, e bastava saber o CPF dela."""
+    from servidor import acesso
+
+    cliente, entidade, _ = sindicato()
+    criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    criar(cliente, entidade, SEM_EMAIL, "sem@exemplo.invalid")
+    cliente.cookies.clear()
+    cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA, "lembrar": True})
+    da_primeira = _lembranca_de(cliente)
+    # OUTRA PESSOA entra com a senha, sem marcar.
+    r = cliente.post("/api/conta/entrar", json={"entidade": entidade, "cpf": SEM_EMAIL, "senha": BOA})
+    checa("protocol_lembrar" in r.headers.get("set-cookie", "") and "max-age=0" in r.headers.get("set-cookie", "").lower(),
+          f"entrar sem marcar não tirou a lembrança do aparelho: {r.headers.get('set-cookie')}")
+    _por_lembranca(cliente, da_primeira)
+    checa(cliente.post("/api/conta/retomar", json={"cpf": COM_EMAIL}).status_code == 401,
+          "A LEMBRANÇA DA PRIMEIRA PESSOA CONTINUOU VALENDO depois de outra entrar")
+    # E ENTRAR POR CÓDIGO (o gestor no mesmo computador) também a apaga.
+    cliente.cookies.clear()
+    cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA, "lembrar": True})
+    da_primeira = _lembranca_de(cliente)
+    te._token(cliente, GESTOR, entidade)
+    _por_lembranca(cliente, da_primeira)
+    checa(cliente.post("/api/conta/retomar", json={"cpf": COM_EMAIL}).status_code == 401,
+          "a lembrança sobreviveu à entrada de outra pessoa por código")
+
+    # TEM PRAZO TOTAL: renovar a cada uso não a faz durar para sempre.
+    import datetime as dt
+    cliente.cookies.clear()
+    cliente.post("/api/conta/entrar", json={
+        "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA, "lembrar": True})
+    original = acesso._agora
+    try:
+        for dias in (25, 50, 75):
+            acesso._agora = lambda d=dias: original() + dt.timedelta(days=d)
+            checa(cliente.post("/api/conta/retomar", json={"cpf": COM_EMAIL}).status_code == 200,
+                  f"usada a cada 25 dias, devia valer no dia {dias}")
+        acesso._agora = lambda: original() + dt.timedelta(days=acesso.DIAS_NO_MAXIMO_DA_LEMBRANCA + 1)
+        checa(cliente.post("/api/conta/retomar", json={"cpf": COM_EMAIL}).status_code == 401,
+              "A LEMBRANÇA RENOVADA A CADA USO NÃO TEM FIM")
+    finally:
+        acesso._agora = original
+
+
 def main() -> int:
     print("=" * 70)
     print("CONTAS, PELO HTTP — criar, entrar, e a trava da não verificada")

@@ -23,6 +23,8 @@ AS REGRAS:
   não leva nome, CPF nem o veredicto de ninguém. E NÃO PROMETE: quem é
   alcançado pode estar em FALTA, e a dúvida não vira permissão só porque há
   um prazo correndo — "pode ser o seu caso", nunca "você se enquadra".
+- **Quem disse que não quer não recebe** (`chamadas.nao_querem`): nenhum
+  dos avisos ao filiado. E o convite diz onde se desliga.
 - **Ninguém recebe duas vezes.** O que saiu fica anotado no arquivo das
   inscrições (`chamadas.anotar_avisos`), que o apagamento a pedido limpa.
 - **O envio em massa tem freio.** São até dezenas de milhares de e-mails:
@@ -70,8 +72,9 @@ def mensagem_de_convite(*, sindicato: str, rotulo: str, escritorio: str,
         f"pode sair.\n\n"
         f"Quem se inscreve envia os documentos pelo portal até a mesma "
         f"data.\n\n"
-        f"Você recebe este aviso porque é filiado ao {sindicato}. Não "
-        f"responda a esta mensagem.\n",
+        f"Você recebe este aviso porque é filiado ao {sindicato}. Para não "
+        f"receber avisos de inscrição, entre no portal e desligue em "
+        f"\"Minhas ações\". Não responda a esta mensagem.\n",
     )
 
 
@@ -102,7 +105,9 @@ def mensagem_de_ultima_chamada(*, sindicato: str, rotulo: str,
         f"ainda não se inscreveu. Entre em {onde} para ver o que vale para "
         f"você e decidir.\n\n"
         f"Se não quiser participar, não precisa fazer nada: este é o único "
-        f"lembrete deste prazo. Não responda a esta mensagem.\n",
+        f"lembrete deste prazo. Para não receber avisos de inscrição, "
+        f"desligue em \"Minhas ações\", no portal. Não responda a esta "
+        f"mensagem.\n",
     )
 
 
@@ -164,19 +169,18 @@ def avisar(pasta: pathlib.Path, *, sindicato: str, onde: str, correio,
         if c.situacao == "aberta":
             _resumir(pasta, c, sindicato, correio, conta)
     abertas = [c for c in todas if c.aberta_em(hoje)]
-    for c in abertas:
-        _lembrar(pasta, c, sindicato, onde, correio, quadro, email_de,
-                 ainda_na_base, hoje, conta, pausa)
     seguidas = [0]
     for c in abertas:
+        _lembrar(pasta, c, sindicato, onde, correio, quadro, email_de,
+                 ainda_na_base, hoje, conta, acabou, lote, seguidas)
+    for c in abertas:
         _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
-                  ainda_na_base, conta, acabou, pausa, lote, seguidas, hoje)
+                  ainda_na_base, conta, acabou, lote, seguidas, hoje)
     # POR ÚLTIMO, o lembrete a quem não se inscreveu: também é em massa, e
     # um convite que ainda não saiu vale mais que um lembrete.
     for c in abertas:
         _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
-                        ainda_na_base, conta, acabou, pausa, lote, seguidas,
-                        hoje)
+                        ainda_na_base, conta, acabou, lote, seguidas, hoje)
     return conta
 
 
@@ -203,35 +207,71 @@ def _resumir(pasta, c, sindicato, correio, conta) -> None:
         conta["falharam"] += 1
 
 
+def _em_lotes(fila, assunto, corpo, *, correio, email_de, ainda_na_base,
+              anotar, conta, chave, acabou, lote, seguidas) -> tuple[bool, int]:
+    """Manda a mesma mensagem a uma fila de pessoas, com os freios do envio
+    em massa. Devolve (chegou ao fim da fila?, quantos não têm e-mail).
+
+    A BASE É CONFERIDA DE NOVO ANTES DE CADA LOTE. A fila é montada no começo
+    da rodada e o envio leva horas: quem pediu para sair nesse meio tempo
+    não pode receber e-mail só porque já estava na lista. E o que saiu é
+    anotado lote a lote — uma queda no meio repete, no máximo, um lote.
+    """
+    sem_email = 0
+    for inicio in range(0, len(fila), max(lote, 1)):
+        pedaco = fila[inicio:inicio + max(lote, 1)]
+        vivos = {str(c) for c in ainda_na_base(pedaco)}
+        foram: list[str] = []
+        parou = False
+        for n, cpf in enumerate(pedaco):
+            if acabou() or seguidas[0] >= FALHAS_SEGUIDAS:
+                conta["restam"] += len(fila) - inicio - n
+                parou = True
+                break
+            if cpf not in vivos:
+                continue
+            destino = email_de(cpf)
+            if not destino:
+                sem_email += 1
+                continue
+            try:
+                correio.enviar_mensagem(destino, assunto, corpo)
+            except Exception:  # noqa: BLE001
+                # FICA PARA A PRÓXIMA RODADA: sem anotação, ela tenta de novo.
+                conta["falharam"] += 1
+                seguidas[0] += 1
+                continue
+            seguidas[0] = 0
+            foram.append(cpf)
+        if foram:
+            conta[chave] += anotar(foram)
+        if parou:
+            return False, sem_email
+    return True, sem_email
+
+
 def _lembrar(pasta, c, sindicato, onde, correio, quadro, email_de,
-             ainda_na_base, hoje, conta, pausa) -> None:
+             ainda_na_base, hoje, conta, acabou, lote, seguidas) -> None:
     dias = (dt.date.fromisoformat(c.ate) - dt.date.fromisoformat(hoje)).days
     if not 0 <= dias <= DIAS_DO_LEMBRETE:
         return
     deve = quadro.get((c.trilha, c.referencia), {})
-    ja = chamadas.lembrados(pasta, c.id, c.ate)
+    fila = sorted(cpf for cpf in (chamadas.inscritos(pasta, c.id)
+                                  - chamadas.lembrados(pasta, c.id, c.ate)
+                                  - chamadas.nao_querem(pasta))
+                  if deve.get(cpf) is True)
     assunto, corpo = mensagem_de_lembrete(
         sindicato=sindicato, rotulo=c.rotulo, ate=c.ate, dias=dias, onde=onde)
-    foram = []
-    for cpf in sorted(chamadas.inscritos(pasta, c.id) - ja):
-        if deve.get(cpf) is not True:
-            continue
-        destino = email_de(cpf)
-        if not destino:
-            continue
-        try:
-            correio.enviar_mensagem(destino, assunto, corpo)
-            foram.append(cpf)
-        except Exception:  # noqa: BLE001
-            conta["falharam"] += 1
-    if foram:
-        conta["lembretes"] += chamadas.anotar_avisos(
-            pasta, "lembrete", c.id, foram, ainda_na_base=ainda_na_base,
-            ate=c.ate)
+    _em_lotes(fila, assunto, corpo, correio=correio, email_de=email_de,
+              ainda_na_base=ainda_na_base, conta=conta, chave="lembretes",
+              acabou=acabou, lote=lote, seguidas=seguidas,
+              anotar=lambda foram: chamadas.anotar_avisos(
+                  pasta, "lembrete", c.id, foram,
+                  ainda_na_base=ainda_na_base, ate=c.ate))
 
 
 def _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
-                    ainda_na_base, conta, acabou, pausa, lote, seguidas,
+                    ainda_na_base, conta, acabou, lote, seguidas,
                     hoje) -> None:
     dias = (dt.date.fromisoformat(c.ate) - dt.date.fromisoformat(hoje)).days
     if not 0 <= dias <= DIAS_DO_LEMBRETE:
@@ -242,82 +282,38 @@ def _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
     fila = sorted((chamadas.convidados_antes_de(pasta, c.id, hoje)
                    & set(quadro.get((c.trilha, c.referencia), {})))
                   - chamadas.inscritos(pasta, c.id)
-                  - chamadas.lembrados(pasta, c.id, c.ate, "ultima"))
+                  - chamadas.lembrados(pasta, c.id, c.ate, "ultima")
+                  - chamadas.nao_querem(pasta))
     assunto, corpo = mensagem_de_ultima_chamada(
         sindicato=sindicato, rotulo=c.rotulo, ate=c.ate, dias=dias, onde=onde,
         escritorio=dono.nome if dono else "um escritório parceiro")
-    foram: list[str] = []
-
-    def anotar() -> None:
-        if foram:
-            conta["ultimas"] += chamadas.anotar_avisos(
-                pasta, "ultima", c.id, foram, ainda_na_base=ainda_na_base,
-                ate=c.ate)
-            foram.clear()
-
-    for n, cpf in enumerate(fila):
-        if acabou() or seguidas[0] >= FALHAS_SEGUIDAS:
-            conta["restam"] += len(fila) - n
-            break
-        destino = email_de(cpf)
-        if not destino:
-            continue
-        try:
-            correio.enviar_mensagem(destino, assunto, corpo)
-        except Exception:  # noqa: BLE001
-            conta["falharam"] += 1
-            seguidas[0] += 1
-            continue
-        seguidas[0] = 0
-        foram.append(cpf)
-        if len(foram) >= lote:
-            anotar()
-    anotar()
+    _em_lotes(fila, assunto, corpo, correio=correio, email_de=email_de,
+              ainda_na_base=ainda_na_base, conta=conta, chave="ultimas",
+              acabou=acabou, lote=lote, seguidas=seguidas,
+              anotar=lambda foram: chamadas.anotar_avisos(
+                  pasta, "ultima", c.id, foram,
+                  ainda_na_base=ainda_na_base, ate=c.ate))
 
 
 def _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
-              ainda_na_base, conta, acabou, pausa, lote, seguidas,
-              hoje) -> None:
+              ainda_na_base, conta, acabou, lote, seguidas, hoje) -> None:
     dono = escritorios.por_id(pasta, c.escritorio)
     alcancados = set(quadro.get((c.trilha, c.referencia), {}))
     # QUEM JÁ SE INSCREVEU não precisa de convite; quem já recebeu, também.
     fila = sorted(alcancados - chamadas.convidados(pasta, c.id)
-                  - chamadas.inscritos(pasta, c.id))
+                  - chamadas.inscritos(pasta, c.id)
+                  - chamadas.nao_querem(pasta))
     assunto, corpo = mensagem_de_convite(
         sindicato=sindicato, rotulo=c.rotulo, ate=c.ate, onde=onde,
         escritorio=dono.nome if dono else "um escritório parceiro")
-    foram: list[str] = []
-    sem_email = 0
-
-    def anotar() -> None:
-        if foram:
-            conta["convites"] += chamadas.anotar_avisos(
-                pasta, "convite", c.id, foram, ainda_na_base=ainda_na_base,
-                dia=hoje)
-            foram.clear()
-
-    for n, cpf in enumerate(fila):
-        if acabou() or seguidas[0] >= FALHAS_SEGUIDAS:
-            conta["restam"] += len(fila) - n
-            break
-        destino = email_de(cpf)
-        if not destino:
-            sem_email += 1
-            continue
-        try:
-            correio.enviar_mensagem(destino, assunto, corpo)
-        except Exception:  # noqa: BLE001
-            # FICA PARA A PRÓXIMA RODADA: sem anotação, ela tenta de novo.
-            conta["falharam"] += 1
-            seguidas[0] += 1
-            continue
-        seguidas[0] = 0
-        foram.append(cpf)
-        if len(foram) >= lote:
-            anotar()
-    else:
-        # SÓ A RODADA QUE CHEGOU AO FIM sabe quantos não têm e-mail.
-        if fila or chamadas.envio(pasta, c.id)["sem_email"] is None:
-            chamadas.anotar_rodada(pasta, c.id, sem_email=sem_email)
-    anotar()
+    terminou, sem_email = _em_lotes(
+        fila, assunto, corpo, correio=correio, email_de=email_de,
+        ainda_na_base=ainda_na_base, conta=conta, chave="convites",
+        acabou=acabou, lote=lote, seguidas=seguidas,
+        anotar=lambda foram: chamadas.anotar_avisos(
+            pasta, "convite", c.id, foram, ainda_na_base=ainda_na_base,
+            dia=hoje))
+    # SÓ A RODADA QUE CHEGOU AO FIM sabe quantos não têm e-mail.
+    if terminou and (fila or chamadas.envio(pasta, c.id)["sem_email"] is None):
+        chamadas.anotar_rodada(pasta, c.id, sem_email=sem_email)
     conta["sem_email"] += sem_email
