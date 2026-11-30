@@ -10,10 +10,13 @@ clicar.
 
 AS REGRAS:
 
-1. **Quem abre é o sindicato.** É ele quem fala com o filiado; o escritório
-   aparece pelo nome. O que acontece dentro do escritório depois (montar a
-   peça, propor a ação) não é assunto daqui: isto termina em "inscrito, com
-   a documentação".
+1. **O escritório propõe, o sindicato libera** (decidido em 30/11/2026).
+   Quem sabe que vai entrar com a ação, e até quando, é o escritório. Mas
+   quem fala com o filiado é o sindicato: a proposta não aparece para
+   ninguém, nem inscreve ninguém, enquanto o gestor não a libera. (O gestor
+   também pode abrir uma direto — é propor e liberar de uma vez.) O que
+   acontece dentro do escritório depois (montar a peça, propor a ação) não
+   é assunto daqui: isto termina em "inscrito, com a documentação".
 
 2. **O prazo vale até o dia, inclusive, e não se encurta.** Prorrogar é
    para a frente. Quem leu "até dia 20" não pode descobrir no dia 15 que
@@ -65,9 +68,13 @@ class Chamada:
     ate: str            # AAAA-MM-DD, o último dia em que se inscreve
     aberta_desde: str
     encerrada: bool = False
+    #: "proposta" (o escritório pediu, o sindicato ainda não liberou),
+    #: "aberta" ou "recusada".
+    situacao: str = "aberta"
 
     def aberta_em(self, hoje: str) -> bool:
-        return not self.encerrada and hoje <= self.ate
+        return (self.situacao == "aberta" and not self.encerrada
+                and hoje <= self.ate)
 
 
 def _hoje() -> str:
@@ -107,8 +114,9 @@ def _estado(pasta: pathlib.Path):
     inscritos_: dict[str, set[str]] = {}
     for r in _linhas(pasta):
         ato, ident = r.get("ato"), str(r.get("id") or "")
-        if ato == "aberta":
+        if ato in ("aberta", "proposta"):
             abertas[ident] = Chamada(
+                situacao="aberta" if ato == "aberta" else "proposta",
                 id=ident, referencia=str(r.get("referencia") or ""),
                 trilha=str(r.get("trilha") or ""),
                 rotulo=str(r.get("rotulo") or ""),
@@ -122,6 +130,11 @@ def _estado(pasta: pathlib.Path):
             atual = abertas[ident]
             abertas[ident] = Chamada(**{**atual.__dict__,
                                         "ate": str(r.get("ate") or atual.ate)})
+        elif ato in ("liberada", "recusada"):
+            if abertas[ident].situacao == "proposta":
+                abertas[ident] = Chamada(**{
+                    **abertas[ident].__dict__,
+                    "situacao": "aberta" if ato == "liberada" else "recusada"})
         elif ato == "encerrada":
             abertas[ident] = Chamada(**{**abertas[ident].__dict__,
                                         "encerrada": True})
@@ -157,9 +170,66 @@ def de_cpf(pasta: pathlib.Path, cpf: str) -> set[str]:
     return {i for i, quem in _estado(pasta)[1].items() if digitos in quem}
 
 
+def do_escritorio(pasta: pathlib.Path, escritorio: str) -> tuple[Chamada, ...]:
+    """As propostas e inscrições DESTE escritório — e de mais nenhum."""
+    return tuple(c for c in _estado(pasta)[0].values()
+                 if c.escritorio == escritorio)
+
+
 def abrir(pasta: pathlib.Path, *, referencia: str, trilha: str, rotulo: str,
           escritorio: str, ate: str, quem: str,
           hoje: str | None = None) -> Chamada:
+    """O SINDICATO abre direto: já nasce aberta."""
+    return _criar(pasta, "aberta", referencia=referencia, trilha=trilha,
+                  rotulo=rotulo, escritorio=escritorio, ate=ate, quem=quem,
+                  hoje=hoje)
+
+
+def propor(pasta: pathlib.Path, *, referencia: str, trilha: str, rotulo: str,
+           escritorio: str, ate: str, quem: str,
+           hoje: str | None = None) -> Chamada:
+    """O ESCRITÓRIO propõe: fica esperando o sindicato liberar."""
+    return _criar(pasta, "proposta", referencia=referencia, trilha=trilha,
+                  rotulo=rotulo, escritorio=escritorio, ate=ate, quem=quem,
+                  hoje=hoje)
+
+
+def liberar(pasta: pathlib.Path, ident: str, *, quem: str,
+            hoje: str | None = None) -> Chamada:
+    """O sindicato libera a proposta: ela vira inscrição aberta."""
+    hoje = hoje or _hoje()
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        proposta = _a_que_existe(pasta, ident)
+        if proposta.situacao != "proposta":
+            raise Recusada("esta proposta já foi decidida")
+        if proposta.ate < hoje:
+            raise Recusada(
+                "a data limite desta proposta já passou. Peça ao escritório "
+                "uma nova, com outra data.")
+        if escritorios.por_id(pasta, proposta.escritorio) is None:
+            raise Recusada("este escritório não está mais entre os parceiros")
+        for c in _estado(pasta)[0].values():
+            if c.referencia == proposta.referencia and c.aberta_em(hoje):
+                raise Recusada(
+                    "já há uma inscrição aberta para isto. Encerre aquela "
+                    "antes de liberar esta.")
+        _anexar(pasta, {"ato": "liberada", "id": ident, "quando": _agora(),
+                        "quem": quem})
+    return _a_que_existe(pasta, ident)
+
+
+def nao_liberar(pasta: pathlib.Path, ident: str) -> Chamada:
+    """O sindicato não libera — ou o escritório desiste da proposta."""
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        if _a_que_existe(pasta, ident).situacao != "proposta":
+            raise Recusada("esta proposta já foi decidida")
+        _anexar(pasta, {"ato": "recusada", "id": ident, "quando": _agora()})
+    return _a_que_existe(pasta, ident)
+
+
+def _criar(pasta: pathlib.Path, ato: str, *, referencia: str, trilha: str,
+           rotulo: str, escritorio: str, ate: str, quem: str,
+           hoje: str | None = None) -> Chamada:
     hoje = hoje or _hoje()
     referencia, rotulo = (referencia or "").strip(), (rotulo or "").strip()
     if not referencia or not rotulo:
@@ -176,15 +246,23 @@ def abrir(pasta: pathlib.Path, *, referencia: str, trilha: str, rotulo: str,
                        "sindicato")
     with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
         for c in _estado(pasta)[0].values():
-            if c.referencia == referencia and c.aberta_em(hoje):
+            if c.referencia != referencia:
+                continue
+            if c.aberta_em(hoje):
                 raise Recusada(
                     "já há uma inscrição aberta para isto. Prorrogue ou "
                     "encerre aquela antes de abrir outra.")
+            if (ato == "proposta" and c.situacao == "proposta"
+                    and c.escritorio == escritorio and c.ate >= hoje):
+                raise Recusada(
+                    "você já propôs esta inscrição, e o sindicato ainda não "
+                    "decidiu.")
         nova = Chamada(id=secrets.token_hex(8), referencia=referencia,
                        trilha=trilha, rotulo=rotulo[:200],
                        escritorio=escritorio, ate=limite.isoformat(),
-                       aberta_desde=_agora())
-        _anexar(pasta, {"ato": "aberta", "id": nova.id,
+                       aberta_desde=_agora(),
+                       situacao="aberta" if ato == "aberta" else "proposta")
+        _anexar(pasta, {"ato": ato, "id": nova.id,
                         "referencia": nova.referencia, "trilha": nova.trilha,
                         "rotulo": nova.rotulo, "escritorio": nova.escritorio,
                         "ate": nova.ate, "quando": nova.aberta_desde,
@@ -204,6 +282,8 @@ def prorrogar(pasta: pathlib.Path, ident: str, ate: str, *,
     limite = _dia(ate).isoformat()
     with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
         atual = _a_que_existe(pasta, ident)
+        if atual.situacao != "aberta":
+            raise Recusada("só se prorroga uma inscrição aberta")
         if atual.encerrada:
             raise Recusada("esta inscrição já foi encerrada")
         if limite <= atual.ate:

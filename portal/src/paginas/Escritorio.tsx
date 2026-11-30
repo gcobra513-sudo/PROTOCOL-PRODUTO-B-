@@ -461,6 +461,109 @@ function LinhaDaTese({
   );
 }
 
+/** O ESCRITÓRIO PROPÕE A INSCRIÇÃO; O SINDICATO LIBERA. Aqui o escritório
+ *  diz para qual tese vai entrar com a ação e até quando recebe gente. Nada
+ *  aparece para filiado nenhum enquanto o sindicato não liberar. */
+function PropostasDeInscricao({ entidade, token }: { entidade: string; token: string }) {
+  const [visao, setVisao] = useState<Awaited<ReturnType<typeof api.verPropostas>> | null>(null);
+  const [versao, setVersao] = useState(0);
+  const [propondo, setPropondo] = useState(false);
+  const [referencia, setReferencia] = useState("");
+  const [ate, setAte] = useState("");
+  const [indo, setIndo] = useState(false);
+  const [erro, setErro] = useState("");
+
+  useEffect(() => {
+    void api.verPropostas(entidade, token).then(setVisao).catch(() => setVisao(null));
+  }, [entidade, token, versao]);
+
+  async function fazer(corpo: Record<string, unknown>) {
+    setErro("");
+    setIndo(true);
+    try {
+      await api.manterPropostas(entidade, token, corpo);
+      setPropondo(false);
+      setReferencia("");
+      setAte("");
+      setVersao((v) => v + 1);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível gravar");
+    } finally {
+      setIndo(false);
+    }
+  }
+
+  if (!visao) return null;
+  const dita = (c: api.PropostaDoEscritorio) =>
+    c.situacao === "proposta"
+      ? "Esperando o sindicato liberar"
+      : c.situacao === "recusada"
+        ? "Não liberada pelo sindicato"
+        : c.aberta
+          ? `Aberta até ${api.diaDito(c.ate)}`
+          : "Encerrada";
+
+  return (
+    <div className="mt-5 border-t border-borda pt-4">
+      <p className="font-semibold text-tinta">Inscrições com data limite</p>
+      {visao.chamadas.length === 0 && !propondo ? (
+        <p className="mt-1 text-[15px] text-tinta/70">
+          Vai entrar com uma ação? Proponha a inscrição: o sindicato libera, e os filiados
+          alcançados se inscrevem até a data.
+        </p>
+      ) : null}
+      <ul className="mt-2 space-y-2">
+        {visao.chamadas.map((c) => (
+          <li key={c.id} className="rounded-lg border border-borda p-3">
+            <p className="text-[15px] font-medium text-tinta">{c.rotulo}</p>
+            <p className="text-[14px] text-tinta/75">
+              {dita(c)}
+              {c.situacao === "aberta" ? ` · ${c.inscritos} ${c.inscritos === 1 ? "inscrito" : "inscritos"}` : ""}
+            </p>
+            {c.situacao === "proposta" ? (
+              <button type="button" disabled={indo} onClick={() => void fazer({ ato: "desistir", id: c.id })}
+                      className="mt-1 min-h-[44px] text-[14px] font-medium text-tinta/70 underline sm:min-h-0">
+                Desistir desta proposta
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {propondo ? (
+        <div className="mt-3 space-y-3">
+          <label className="block">
+            <span className="mb-1 block text-[15px] font-medium text-tinta">Para qual tese ou ação</span>
+            <select className="h-12 w-full rounded-lg border border-borda bg-carta px-3 text-[16px] text-tinta"
+                    value={referencia} onChange={(e) => setReferencia(e.target.value)}>
+              <option value="">Escolha…</option>
+              {visao.opcoes.map((o) => <option key={o.referencia} value={o.referencia}>{o.rotulo}</option>)}
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-[15px] font-medium text-tinta">Inscrições até (inclusive)</span>
+            <input type="date" value={ate} onChange={(e) => setAte(e.target.value)}
+                   className="h-12 w-full rounded-lg border border-borda bg-carta px-3 text-[16px] text-tinta" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Botao tamanho="pequeno" disabled={!referencia || !ate || indo}
+                   onClick={() => void fazer({ ato: "propor", referencia, ate })}>
+              {indo ? "Enviando..." : "Propor ao sindicato"}
+            </Botao>
+            <Botao tipo="secundario" tamanho="pequeno" onClick={() => setPropondo(false)}>Cancelar</Botao>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-3">
+          <Botao tipo="secundario" tamanho="pequeno" onClick={() => setPropondo(true)}>
+            Propor inscrição
+          </Botao>
+        </div>
+      )}
+      {erro ? <p className="mt-2 text-[15px] text-alerta">{erro}</p> : null}
+    </div>
+  );
+}
+
 export function Escritorio({
   entidade,
   token,
@@ -498,7 +601,24 @@ export function Escritorio({
         if (e instanceof api.ErroDoServidor && e.status === 401) onSessaoMorta();
         else setErro(e instanceof Error ? e.message : "não foi possível abrir");
       });
-  }, [entidade, token, versao]);
+    // `secao` ESTÁ AQUI DE PROPÓSITO (30/11/2026): o escritório deixa a aba
+    // aberta o dia inteiro, e a lista só era buscada ao entrar — quem se
+    // inscrevia ou era encaminhado nesse meio tempo não aparecia até ele
+    // sair e entrar de novo. Trocar de tela busca de novo; o que está na
+    // tela continua lá enquanto a resposta não chega.
+  }, [entidade, token, versao, secao]);
+  // E AO VOLTAR PARA A ABA do navegador, se passou mais de um minuto.
+  useEffect(() => {
+    let ultima = Date.now();
+    const aoVoltar = () => {
+      if (document.visibilityState === "visible" && Date.now() - ultima > 60_000) {
+        ultima = Date.now();
+        setVersao((v) => v + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", aoVoltar);
+    return () => document.removeEventListener("visibilitychange", aoVoltar);
+  }, []);
   useEffect(() => setMostrando(10), [texto, situacao, sindicato]);
 
   if (!token) {
@@ -689,6 +809,7 @@ export function Escritorio({
                     Ver os casos
                   </Botao>
                 </div>
+                <PropostasDeInscricao entidade={x.entidade} token={token} />
               </div>
             );
           })}

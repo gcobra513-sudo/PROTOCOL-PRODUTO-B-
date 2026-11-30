@@ -320,11 +320,38 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
           <li key={c.id} className="rounded-lg border border-borda p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
               <p className="font-semibold text-tinta">{c.rotulo}</p>
-              <p className={"text-[15px] font-medium " + (c.aberta ? "text-acento" : "text-tinta/60")}>
-                {c.aberta ? `Aberta até ${api.diaDito(c.ate)}` : `Encerrada (prazo: ${api.diaDito(c.ate)})`}
+              <p className={"text-[15px] font-medium " + (c.aberta || c.situacao === "proposta" ? "text-acento" : "text-tinta/60")}>
+                {c.situacao === "proposta"
+                  ? `Proposta do escritório — até ${api.diaDito(c.ate)}`
+                  : c.situacao === "recusada"
+                    ? "Não liberada"
+                    : c.aberta
+                      ? `Aberta até ${api.diaDito(c.ate)}`
+                      : `Encerrada (prazo: ${api.diaDito(c.ate)})`}
               </p>
             </div>
-            <p className="mt-1 text-[15px] text-tinta/80">
+            {c.situacao === "proposta" ? (
+              // O ESCRITÓRIO PROPÔS; QUEM FALA COM O FILIADO É O SINDICATO.
+              // Enquanto não liberar, nenhum filiado vê o convite.
+              <div className="mt-3 space-y-2">
+                <p className="text-[15px] text-tinta">
+                  {c.escritorio.nome} quer abrir esta inscrição. Se você liberar,{" "}
+                  <strong>{c.podem}</strong> {c.podem === 1 ? "filiado vê" : "filiados veem"} o convite
+                  e podem se inscrever até {api.diaDito(c.ate)}.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Botao tipo="principal" tamanho="pequeno" disabled={indo}
+                         onClick={() => void fazer({ ato: "liberar", id: c.id })}>
+                    Liberar
+                  </Botao>
+                  <Botao tipo="secundario" tamanho="pequeno" disabled={indo}
+                         onClick={() => void fazer({ ato: "nao_liberar", id: c.id })}>
+                    Não liberar
+                  </Botao>
+                </div>
+              </div>
+            ) : null}
+            <p className={"mt-1 text-[15px] text-tinta/80" + (c.situacao === "aberta" ? "" : " hidden")}>
               Com {c.escritorio.nome} · <strong>{c.inscritos}</strong> {c.inscritos === 1 ? "inscrito" : "inscritos"} de{" "}
               {c.podem} que a base alcança
             </p>

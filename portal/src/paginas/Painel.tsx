@@ -1879,6 +1879,21 @@ export function Painel({
   }, [entidade, token]);
   const [todosForaDeAlcance, setTodosForaDeAlcance] = useState(false);
   const [atualizando, setAtualizando] = useState(false);
+  // O GESTOR DEIXA O PAINEL ABERTO. Ao voltar para a aba do navegador
+  // depois de mais de um minuto, os números e as filas são buscados de
+  // novo — sem isso, quem mandou documento ou identidade nesse meio tempo
+  // só aparecia depois de ele sair e entrar.
+  useEffect(() => {
+    let ultima = Date.now();
+    const aoVoltar = () => {
+      if (document.visibilityState === "visible" && Date.now() - ultima > 60_000) {
+        ultima = Date.now();
+        setVersaoDaFila((v) => v + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", aoVoltar);
+    return () => document.removeEventListener("visibilitychange", aoVoltar);
+  }, []);
 
   /** "Atualizar agora": os números exatos, mesmo que demore. */
   function atualizarAgora() {
@@ -1992,7 +2007,7 @@ export function Painel({
     <div className="flex flex-col gap-6 [&>*]:min-w-0">
       {/* ANTES DE TUDO: gente esperando o "confere" não vê nada até lá. */}
       <div className={soNoResumo}>
-        <IdentidadesAConferir entidade={entidade} token={token} />
+        <IdentidadesAConferir key={versaoDaFila} entidade={entidade} token={token} />
       </div>
       {/* O PROTO, NO TOPO: era a quinta aba, e a diretoria não chegava
           até ela. A aba continua, para a conversa longa. */}
