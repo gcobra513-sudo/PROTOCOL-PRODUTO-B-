@@ -170,10 +170,31 @@ export async function confirmarConta(
 }
 
 export async function entrarNaConta(
-  entidade: string, cpf: string, senha: string,
+  entidade: string, cpf: string, senha: string, lembrar = false,
 ): Promise<SessaoDaConta> {
-  const d = await pedir("/api/conta/entrar", { entidade, cpf, senha });
+  const d = await pedir("/api/conta/entrar", { entidade, cpf, senha, ...(lembrar ? { lembrar: true } : {}) });
   return { token: d.token, nome: d.nome ?? "", verificada: d.verificada === true };
+}
+
+/** "CONTINUAR CONECTADO": o aparelho em que a pessoa marcou a caixa abre uma
+ *  sessão nova sem senha. A lembrança fica num cookie que esta página NÃO
+ *  LÊ, e só viaja quando o portal e o servidor estão no mesmo endereço.
+ *
+ *  UM PEDIDO DE CADA VEZ: a lembrança vale uma vez e é trocada no uso. Dois
+ *  pedidos juntos com a mesma — o relógio da tela parada e o aviso de
+ *  sessão vencida, por exemplo — fariam o segundo ser recusado. */
+let retomando: Promise<SessaoDaConta & { entidade: string; cpf: string }> | null = null;
+
+export function retomarConta(): Promise<SessaoDaConta & { entidade: string; cpf: string }> {
+  if (!retomando) {
+    retomando = pedir("/api/conta/retomar", {})
+      .then((d) => ({
+        token: d.token as string, nome: d.nome ?? "", verificada: d.verificada === true,
+        entidade: d.entidade ?? "", cpf: d.cpf ?? "",
+      }))
+      .finally(() => { retomando = null; });
+  }
+  return retomando;
 }
 
 export async function esqueciASenha(entidade: string, cpf: string): Promise<CodigoPedido> {

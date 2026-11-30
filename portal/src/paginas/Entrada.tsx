@@ -39,6 +39,9 @@ export function Entrada({
   const [cpf, setCpf] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
+  // DESMARCADA de saída: continuar conectado é escolha de quem está no
+  // próprio aparelho, nunca o padrão.
+  const [lembrar, setLembrar] = useState(false);
   const [aVista, setAVista] = useState(false);
   const [codigo, setCodigo] = useState("");
   const [pedido, setPedido] = useState<api.CodigoPedido | null>(null);
@@ -178,12 +181,26 @@ export function Entrada({
         <>
           {campoDoCpf}
           {campoDaSenha("Sua senha", false)}
+          <label className="flex min-h-[44px] items-start gap-3 text-[16px] text-tinta">
+            <input
+              type="checkbox"
+              className="mt-1 h-5 w-5 shrink-0 accent-acento"
+              checked={lembrar}
+              onChange={(e) => setLembrar(e.target.checked)}
+            />
+            <span>
+              Continuar conectado neste aparelho
+              <span className="block text-[15px] text-tinta/70">
+                Só no seu celular ou computador. Não marque em aparelho que outras pessoas usam.
+              </span>
+            </span>
+          </label>
           <Botao
             tipo="principal"
             disabled={!cpfBom || !senha || ocupado}
             onClick={() =>
               void fazer(async () => {
-                const s = await api.entrarNaConta(entidade, cpf, senha);
+                const s = await api.entrarNaConta(entidade, cpf, senha, lembrar);
                 onToken(s.token, cpf);
               }, "não foi possível entrar")
             }

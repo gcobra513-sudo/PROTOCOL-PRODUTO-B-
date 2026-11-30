@@ -345,9 +345,34 @@ export function App() {
     },
     [token],
   );
+  // "CONTINUAR CONECTADO". O aparelho em que a pessoa marcou a caixa abre
+  // uma sessão nova sozinho: ao carregar a página, e quando a sessão vence
+  // ou a tela fica parada (num celular, a aba fica aberta de um dia para o
+  // outro). Sem lembrança, o servidor recusa e tudo segue como antes.
+  const retomar = useCallback(async (): Promise<boolean> => {
+    try {
+      const s = await api.retomarConta();
+      // A lembrança é de UM sindicato; em outro, não vale nada.
+      if (!s.token || !s.cpf || s.entidade !== apelido) return false;
+      entrou(s.token, s.cpf);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [apelido, entrou]);
+  const tentouRetomar = useRef(false);
+  useEffect(() => {
+    if (tentouRetomar.current || token || !apelido) return;
+    tentouRetomar.current = true;
+    void retomar();
+  }, [apelido, token, retomar]);
+  const encerrarSeNaoRetomar = useCallback(
+    (aviso: string) => void retomar().then((ok) => { if (!ok) encerrar(aviso); }),
+    [retomar, encerrar],
+  );
   const sessaoMorta = useCallback(
-    () => encerrar("A sua sessão terminou. Entre de novo para continuar."),
-    [encerrar],
+    () => encerrarSeNaoRetomar("A sua sessão terminou. Entre de novo para continuar."),
+    [encerrarSeNaoRetomar],
   );
 
   // A TELA PARADA SE FECHA SOZINHA. A sessão vale em todas as áreas, e uma
@@ -366,7 +391,9 @@ export function App() {
     const relogio = window.setInterval(() => {
       if (enviando) marcar();
       else if (paradoDemais(ultimaAtividade.current, Date.now())) {
-        encerrar(
+        // Enquanto tenta retomar, o relógio não dispara de novo.
+        marcar();
+        encerrarSeNaoRetomar(
           "Você ficou um tempo sem mexer e, por segurança, a sessão foi " +
             "encerrada. Entre de novo para continuar: o que você preencheu " +
             "volta, mas os documentos anexados precisam ser escolhidos de novo.",
@@ -377,7 +404,7 @@ export function App() {
       for (const s of sinais) window.removeEventListener(s, marcar);
       window.clearInterval(relogio);
     };
-  }, [token, enviando, encerrar]);
+  }, [token, enviando, encerrarSeNaoRetomar]);
 
   const doSindicato = useMemo(
     () => camposDoSindicato(conhecido?.campos ?? {}),

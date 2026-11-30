@@ -982,7 +982,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         return JSONResponse(resposta, status_code=202)
 
     @app.post("/api/acesso/sair")
-    def sair(pedido: Request) -> dict:
+    def sair(pedido: Request) -> JSONResponse:
         """Encerra a sessão NO SERVIDOR. É o botão "Sair" do portal, que
         existe por causa do computador da sede: uma pessoa depois da outra,
         no mesmo navegador.
@@ -994,7 +994,15 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         bruto = pedido.headers.get("authorization") or ""
         token = bruto[7:] if bruto.lower().startswith("bearer ") else bruto
         portao.encerrar_sessao(token)
-        return {"saiu": True}
+        # SAIR É SAIR DO APARELHO: a lembrança de "continuar conectado"
+        # morre no servidor e some do navegador. Com ou sem ela, a resposta
+        # é a mesma.
+        portao.esquecer_lembranca(pedido.cookies.get("protocol_lembrar") or "")
+        resposta = JSONResponse({"saiu": True})
+        resposta.set_cookie("protocol_lembrar", "", httponly=True,
+                            samesite="strict", secure=not cfg.modo_ensaio,
+                            path="/api", max_age=0)
+        return resposta
 
     @app.get("/api/acesso/papeis")
     def ver_papeis(pedido: Request) -> dict:
@@ -1202,7 +1210,77 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # certa. A resposta é a de senha errada: não diz por quê.
         if not _da_base(ent, cpf):
             raise _problema(401, contas_.NAO_CONFERE)
-        return _abrir_para_a_conta(ent, cpf, conta)
+        aberta = _abrir_para_a_conta(ent, cpf, conta)
+        if corpo.get("lembrar") is not True:
+            return aberta
+        # "CONTINUAR CONECTADO NESTE APARELHO": só quando a pessoa MARCA, e
+        # só aqui — na entrada com a senha. Gestor e escritório entram por
+        # código e não passam por esta rota.
+        resposta = JSONResponse(aberta)
+        _por_a_lembranca(resposta, portao.lembrar(ent.apelido, cpf,
+                                                  conta.serie))
+        return resposta
+
+    #: O cookie da lembrança. A PÁGINA NÃO O LÊ (HttpOnly): um script que
+    #: rodasse nela não leva a credencial de um mês embora. E só viaja em
+    #: pedido do próprio portal (SameSite=Strict), para as rotas de conta.
+    COOKIE_DA_LEMBRANCA = "protocol_lembrar"
+
+    def _por_a_lembranca(resposta, lembranca: str) -> None:
+        resposta.set_cookie(
+            COOKIE_DA_LEMBRANCA, lembranca, httponly=True, samesite="strict",
+            # Em ensaio o portal roda em http no computador de quem testa.
+            secure=not cfg.modo_ensaio, path="/api",
+            max_age=acesso.DIAS_DA_LEMBRANCA * 24 * 3600)
+
+    @app.post("/api/conta/retomar")
+    def retomar_a_conta(pedido: Request) -> JSONResponse:
+        """O aparelho em que a pessoa marcou "continuar conectado" abre uma
+        sessão nova, sem senha — UMA por lembrança, que é trocada aqui.
+
+        TUDO O QUE IMPEDE DE ENTRAR COM A SENHA IMPEDE AQUI: conta trocada
+        ou com outra senha, quem pediu para sair, quem saiu da base. E a
+        recusa é uma só, sem dizer por quê."""
+        recusa = JSONResponse(
+            {"detail": {"mensagem": "sessão inválida ou expirada"}},
+            status_code=401)
+        # A RECUSA NÃO MEXE NO COOKIE. Duas abas retomando juntas usam a
+        # mesma lembrança: uma ganha, a outra é recusada — e se a recusa
+        # apagasse o cookie, apagaria a lembrança nova que a primeira
+        # acabou de receber. Lembrança velha no navegador só não vale.
+        lembranca = pedido.cookies.get(COOKIE_DA_LEMBRANCA) or ""
+        # PEDIDO DE OUTRO SITE não retoma nada. O SameSite já não mandaria
+        # o cookie; isto é a segunda tranca, para navegador antigo.
+        if (not lembranca or pedido.headers.get("sec-fetch-site", "same-origin")
+                not in ("same-origin", "none")):
+            return recusa
+        try:
+            token, nova, sessao = portao.retomar(lembranca)
+        except acesso.SessaoInvalida:
+            return recusa
+        try:
+            ent = _entidade(sessao.entidade)
+            estado = contas.estado_pelo_marcador(sessao.entidade,
+                                                 sessao.cpf_hash)
+            cpf = _cpf_da_sessao(ent, sessao)
+            vale = (estado is not None and estado[0] == sessao.conta_serie
+                    and bool(cpf) and _da_base(ent, cpf))
+        except HTTPException:
+            vale = False
+        if not vale:
+            # A sessão e a lembrança que acabaram de nascer morrem aqui.
+            portao.encerrar_sessao(token)
+            portao.esquecer_lembranca(nova)
+            return recusa
+        _auditar(ent, "retomar_conta", quem_hash=sessao.cpf_hash)
+        resposta = JSONResponse({"token": token, "entidade": ent.apelido,
+                                 "nome": ent.nome,
+                                 "verificada": bool(estado[1]),
+                                 # O CPF DELA, para ELA: a tela guarda o
+                                 # rascunho pelo CPF de quem entrou.
+                                 "cpf": validacao.so_digitos(cpf)})
+        _por_a_lembranca(resposta, nova)
+        return resposta
 
     @app.get("/api/conta/estado")
     def estado_da_conta(pedido: Request) -> dict:
