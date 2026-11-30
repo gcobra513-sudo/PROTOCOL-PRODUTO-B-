@@ -144,6 +144,26 @@ def teste_a_demo_sobe_fictícia_e_desce_limpa():
                   for t in tokens]
         painel = [json.loads(c) for s, c in vistos if s == 200]
         checa(len(painel) == 1, "esperava um gestor entre os acessos")
+        # NA FILA DE LEITURA HÁ UM DOCUMENTO DIGITALIZADO COM TEXTO: é nele
+        # que a sugestão da máquina aparece para quem está vendo a
+        # demonstração. (Sem o leitor de imagem instalado, só se confere que
+        # a pergunta responde.)
+        sys.path.insert(0, str(RAIZ))
+        from servidor import ocr
+        do_gestor = next(t for t, (s, _) in zip(tokens, vistos) if s == 200)
+        s, corpo = _pedir(base + f"/api/entidade/{apelido}/conferencia", token=do_gestor)
+        fila = json.loads(corpo).get("pendentes", []) if s == 200 else []
+        sugestoes = []
+        for d in fila:
+            s2, c2 = _pedir(base + f"/api/entidade/{apelido}/conferencia/{d['id']}/sugestao",
+                            token=do_gestor)
+            if s2 == 200:
+                sugestoes.append(json.loads(c2).get("campos") or {})
+        if ocr.disponivel():
+            checa(any("numero_processo" in x and "dispositivo" in x for x in sugestoes),
+                  f"nenhum documento da fila da demonstração tem sugestão da máquina: {sugestoes}")
+        else:
+            print("  PULADO: sem leitor de imagem, a sugestão da demonstração não foi conferida")
         if painel:
             p = painel[0]
             checa(0 < p["aptos"] < p["pessoas"],

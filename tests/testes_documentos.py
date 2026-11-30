@@ -340,8 +340,13 @@ def pdf_digitalizado(linhas: list[str]) -> bytes:
     é uma IMAGEM do texto, sem camada de texto nenhuma."""
     from PIL import Image, ImageDraw, ImageFont
 
-    fonte = ImageFont.truetype(
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 34)
+    try:
+        fonte = ImageFont.truetype(
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 34)
+    except OSError:
+        # A MÁQUINA DA DEMONSTRAÇÃO não tem essa fonte instalada. A que vem
+        # com a biblioteca serve: o leitor de imagem a lê do mesmo jeito.
+        fonte = ImageFont.load_default(34)
     pagina = Image.new("L", (1654, 2339), 255)          # A4 a 200 pontos
     desenho = ImageDraw.Draw(pagina)
     for i, linha in enumerate(linhas):
