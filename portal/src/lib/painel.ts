@@ -756,3 +756,21 @@ export function horaDosNumeros(atualizadoEm: string, agora: Date = new Date()): 
     ? `Números de ${quando.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, ${hora}`
     : `Números das ${hora}`;
 }
+
+/** O que o gestor lê sobre os convites por e-mail de uma inscrição.
+ *
+ *  `sem_email` nulo quer dizer que nenhuma rodada chegou ao fim ainda: o
+ *  envio é em massa e leva tempo. Dizer "0 sem e-mail" nesse meio seria
+ *  afirmar o que ainda não se contou. */
+export function convitesDitos(c: { convidados: number; sem_email: number | null; aberta: boolean }): string {
+  const filiados = (n: number) => (n === 1 ? "1 filiado" : `${n} filiados`);
+  if (c.sem_email === null) {
+    if (c.convidados > 0) return `Convite por e-mail enviado a ${filiados(c.convidados)} até agora; o envio continua.`;
+    return c.aberta ? "Os convites por e-mail começam a sair em instantes." : "";
+  }
+  const enviado = `Convite por e-mail enviado a ${filiados(c.convidados)}.`;
+  if (c.sem_email === 0) return enviado;
+  return c.sem_email === 1
+    ? `${enviado} 1 alcançado não tem e-mail no cadastro do sindicato: só vê o convite se entrar no portal.`
+    : `${enviado} ${c.sem_email} alcançados não têm e-mail no cadastro do sindicato: só veem o convite se entrarem no portal.`;
+}

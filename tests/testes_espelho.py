@@ -5835,6 +5835,66 @@ def teste_a_inscricao_de_ponta_a_ponta():
     print("  ok     abrir, convidar, inscrever, virar caso do escritório, sair, encerrar")
 
 
+def teste_os_avisos_da_inscricao_saem_pela_ferramenta():
+    """30/11/2026. Liberada a inscrição, quem ela alcança é avisado por
+    e-mail — pela ferramenta que o agendador roda, no e-mail que o
+    SINDICATO tem. Aqui é a ferramenta inteira, com a base de verdade: quem
+    é alcançado sai da MESMA avaliação do painel."""
+    import datetime as dt
+    import os
+    import subprocess
+
+    from servidor import chamadas
+
+    entidade = "demo-insc-2"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_escritorios(ent, raiz)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "NUNCA ENTROU (CADASTRO DE EXEMPLO)", "c@exemplo.invalid")]))
+    rota = f"/api/entidade/{entidade}/chamadas"
+    g = lambda: _gestor(cliente, entidade)  # noqa: E731
+    ate = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+
+    def ferramenta():
+        r = subprocess.run(
+            [sys.executable, str(RAIZ / "ferramentas" / "avisar_inscricoes.py"),
+             "--entidade", entidade, "--raiz", str(raiz), "--portal", "https://portal.exemplo.invalid"],
+            capture_output=True, text=True, timeout=120,
+            env={**os.environ, "PROTOCOL_MODO_ENSAIO": "1", "PROTOCOL_DATABASE_URL": URL})
+        return r
+
+    r = ferramenta()
+    checa(r.returncode == 0 and "nenhuma inscrição" in r.stdout,
+          f"sem inscrição, a ferramenta devia sair quieta: {r.returncode} {r.stdout} {r.stderr[-300:]}")
+    ident = cliente.post(rota, json={"ato": "abrir", "referencia": "GIFA-2006",
+                                     "escritorio": "exemplo-a", "ate": ate}, headers=g()).json()["id"]
+    visto = cliente.get(rota, headers=g()).json()["chamadas"][0]
+    checa(visto["convidados"] == 0 and visto["sem_email"] is None,
+          f"antes de a ferramenta rodar, a tela já conta convites: {visto}")
+    cliente.post("/api/inscricao", json={"chamada": ident}, headers=_de(cliente, C_PLAN, entidade))
+
+    r = ferramenta()
+    checa(r.returncode == 0, f"a ferramenta falhou: {r.returncode} {r.stdout} {r.stderr[-400:]}")
+    checa(A not in r.stdout + r.stderr and C_PLAN not in r.stdout + r.stderr
+          and "exemplo.org" not in r.stdout, f"a saída da ferramenta levou CPF ou e-mail: {r.stdout}")
+    # A (alcançada, com e-mail no sindicato) é convidada; C_PLAN já se
+    # inscreveu, não tem cadastro e o prazo está perto: recebe o LEMBRETE;
+    # o escritório recebe o RESUMO.
+    checa(chamadas.convidados(ent.pasta(raiz), ident) == {A}
+          and chamadas.lembrados(ent.pasta(raiz), ident, ate) == {C_PLAN},
+          f"quem foi convidado e lembrado: {chamadas.convidados(ent.pasta(raiz), ident)} "
+          f"{chamadas.lembrados(ent.pasta(raiz), ident, ate)}")
+    visto = cliente.get(rota, headers=g()).json()["chamadas"][0]
+    checa(visto["convidados"] == 1 and visto["sem_email"] == 0,
+          f"o gestor não vê quantos convites saíram: {visto}")
+    antes = (ent.pasta(raiz) / chamadas.ARQUIVO).read_text("utf-8")
+    r = ferramenta()
+    checa(r.returncode == 0 and (ent.pasta(raiz) / chamadas.ARQUIVO).read_text("utf-8") == antes,
+          "rodar de novo mandou de novo")
+    print("  ok     a ferramenta convida, lembra e resume — uma vez, sem CPF na saída")
+
+
 def teste_o_escritorio_propoe_a_inscricao_e_o_gestor_libera():
     """DECISÃO DE 30/11/2026, pelas portas de quem usa: o escritório propõe
     (tese e data), o gestor é avisado e libera, e SÓ ENTÃO o filiado vê o
@@ -6278,6 +6338,7 @@ TESTES = [
     teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu,
     teste_o_calculo_em_outro_processo_da_o_mesmo_resultado,
     teste_a_inscricao_de_ponta_a_ponta,
+    teste_os_avisos_da_inscricao_saem_pela_ferramenta,
     teste_o_escritorio_propoe_a_inscricao_e_o_gestor_libera,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,

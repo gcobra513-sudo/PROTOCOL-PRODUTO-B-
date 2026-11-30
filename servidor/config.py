@@ -51,6 +51,10 @@ class Config:
     # origem em meia hora, e aí o portão fecha para quem está na fila.
     emissoes_por_cpf_hora: int = EMISSOES_POR_CPF_HORA
     emissoes_por_origem_hora: int = EMISSOES_POR_ORIGEM_HORA
+    #: O passo do convite em massa da inscrição com prazo, em e-mails por
+    #: segundo (`servidor/convocacao.py`). Inteiro: o serviço de e-mail
+    #: limita por segundo, e fração aqui só esconderia o número.
+    emails_por_segundo: int = 2
     #: Recriar a entidade de demonstração ao subir. Necessário onde o disco
     #: não é persistente (plano gratuito), e só funciona em MODO ENSAIO.
     semente_demo: bool = False
@@ -354,6 +358,7 @@ def carregar(ambiente: dict[str, str] | None = None) -> Config:
         emissoes_por_origem_hora=_inteiro(
             "PROTOCOL_EMISSOES_POR_ORIGEM_HORA", EMISSOES_POR_ORIGEM_HORA
         ),
+        emails_por_segundo=_inteiro("PROTOCOL_EMAILS_POR_SEGUNDO", 2),
         semente_demo=amb.get("PROTOCOL_SEMENTE_DEMO", "") == "1",
         categorias_da_demonstracao=amb.get(
             "PROTOCOL_CATEGORIAS_DA_DEMONSTRACAO", "").strip(),

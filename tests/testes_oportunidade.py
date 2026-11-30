@@ -618,8 +618,10 @@ def teste_reavaliar_e_tarefa_do_agendador():
           # precisa da leitura do dia.
           # `copia` (30/11/2026) por último: a cópia de segurança dos
           # documentos não pode atrasar nada que é de gente.
+          # `inscricoes` (30/11/2026) por último mesmo: é a única que pode
+          # ser envio em massa, e nada de todo dia espera por ela.
           == ["coletar", "avisar", "reavaliar", "pedidos", "parados",
-              "tribunais", "teses", "copia"],
+              "tribunais", "teses", "copia", "inscricoes"],
           f"a ordem ou o conjunto está diferente: {agenda.TAREFAS}")
 
     cfg = config.carregar({
