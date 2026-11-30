@@ -234,9 +234,8 @@ export function resumoDaFilaDeLeitura(f: FilaDeLeitura): {
   return {
     mostra: true,
     frase:
-      `${docs} como imagem (foto ou scanner), de ${pessoas(f.pessoas)}, e ` +
-      `${espera} leitura por uma pessoa: a máquina não consegue ler. Até ` +
-      "lá, a resposta sobre essas pessoas fica incompleta." +
+      `${docs} como imagem, de ${pessoas(f.pessoas)}, e ${espera} a ` +
+      "conferência de uma pessoa. Até lá, a resposta sobre elas fica incompleta." +
       semLeitura,
   };
 }

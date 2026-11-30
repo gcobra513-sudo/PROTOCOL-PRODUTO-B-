@@ -108,7 +108,7 @@ function Acoes({ acoes, semCadastro, onCadastrar }: {
   return (
     <Cartao
       titulo="De quais ações você faz parte"
-      explicacao="Uma ação coletiva alcança uma carreira, num período. O que decide é o cruzamento do seu tempo de filiação com o período dela — por isso os comprovantes de contribuição valem tanto."
+      explicacao="O que decide é o seu tempo de filiação dentro do período da ação. Por isso os comprovantes de contribuição valem tanto."
     >
       {acoes.length === 0 && semCadastro ? (
         // NÃO É "não há ação para a sua categoria": é que ela ainda não

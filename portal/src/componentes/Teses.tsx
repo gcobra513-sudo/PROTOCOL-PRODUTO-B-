@@ -49,8 +49,7 @@ export function Novidades({ novidades }: { novidades: NovidadeNosTribunais[] }) 
             ))}
           </ul>
           <p className="mt-3 text-sm text-tinta/70">
-            Os números são uma simulação: quantas pessoas teriam o caminho aberto se a tese for
-            conferida por advogado. Nada muda para o filiado antes disso.
+            Os números são simulação: só valem depois que um advogado conferir a tese.
           </p>
         </div>
       </div>
@@ -64,7 +63,7 @@ export function Teses({ teses, de }: { teses: Tese[]; de?: string }) {
   return (
     <Cartao
       titulo={de ? `Teses acompanhadas — ${de}` : "Teses acompanhadas"}
-      explicacao="Os temas dos tribunais e as ações coletivas da carreira deste sindicato. Em cada um: a situação, a fonte, e quantas pessoas da base seriam alcançadas. O alcance é uma simulação até um advogado conferir a tese."
+      explicacao="Os temas e as ações coletivas da carreira deste sindicato. O alcance é simulação até um advogado conferir a tese."
     >
       <div className="space-y-2">
         {teses.map((t) => (
