@@ -648,6 +648,13 @@ def a_tese_do_stf_vem_da_pagina_do_tema():
     novos, falharam = tribunais.completar_teses_do_stf(
         [tema("1119")], acompanhados={"1119"}, anteriores=None, baixar=cai)
     checa(novos[0].tese == "" and falharam == 1, f"a falha da tese: {novos[0].tese!r} {falharam}")
+    # RESPOSTA CORTADA NO MEIO não é OSError, e também não derruba a leitura.
+    import http.client
+    def cortada(numero):
+        raise http.client.IncompleteRead(b"")
+    novos, falharam = tribunais.completar_teses_do_stf(
+        [tema("1119")], acompanhados={"1119"}, anteriores=None, baixar=cortada)
+    checa(novos[0].tese == "" and falharam == 1, "resposta cortada derrubou a leitura")
 
 
 TESTES.append(a_tese_do_stf_vem_da_pagina_do_tema)

@@ -436,8 +436,11 @@ def lembrados(pasta: pathlib.Path, ident: str, ate: str,
 def anotar_rodada(pasta: pathlib.Path, ident: str, *, sem_email: int) -> None:
     """Quantos alcançados o sindicato não tem como avisar por e-mail. É o
     número que o gestor precisa ver: são os que só sabem pelo portal."""
-    _anexar(pasta, {"ato": "rodada", "id": ident, "sem_email": int(sem_email),
-                    "quando": _agora()})
+    # COM A TRAVA: o apagamento reescreve este arquivo inteiro, e uma linha
+    # anexada no meio da reescrita se perderia.
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        _anexar(pasta, {"ato": "rodada", "id": ident,
+                        "sem_email": int(sem_email), "quando": _agora()})
 
 
 def envio(pasta: pathlib.Path, ident: str) -> dict:
@@ -477,5 +480,38 @@ def novos_para_o_escritorio(pasta: pathlib.Path, ident: str) -> int:
 def anotar_resumo(pasta: pathlib.Path, ident: str) -> None:
     # O instante com fração: `novos_para_o_escritorio` distingue um resumo
     # do outro por ele, e dois no mesmo segundo se confundiriam.
-    _anexar(pasta, {"ato": "resumo", "id": ident,
-                    "quando": dt.datetime.now(dt.UTC).isoformat()})
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        _anexar(pasta, {"ato": "resumo", "id": ident,
+                        "quando": dt.datetime.now(dt.UTC).isoformat()})
+
+
+# --------------------------------------------- quem não quer os avisos
+#
+# A ESCOLHA É DA PESSOA, feita na sessão dela, e vale para os três avisos
+# ao filiado. Fica aqui, com o CPF, pelo mesmo motivo dos convites: é o
+# arquivo que o apagamento a pedido já limpa.
+
+def preferir(pasta: pathlib.Path, cpf: str, *, receber: bool,
+             base_de) -> bool:
+    """Guarda se a pessoa quer os avisos de inscrição. `False` se já era
+    isso. Só para quem é da base, conferido dentro da trava do apagamento."""
+    digitos = validacao.so_digitos(cpf)
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        if digitos not in {validacao.so_digitos(c) for c in base_de()}:
+            raise Recusada("esta escolha é de quem está na base do sindicato")
+        if (digitos not in nao_querem(pasta)) == receber:
+            return False
+        _anexar(pasta, {"ato": "avisar" if receber else "nao_avisar",
+                        "id": "", "cpf": digitos, "quando": _agora()})
+    return True
+
+
+def nao_querem(pasta: pathlib.Path) -> set[str]:
+    """Os CPFs de quem disse que não quer receber os avisos."""
+    fora: set[str] = set()
+    for r in _linhas(pasta):
+        if r.get("ato") == "nao_avisar":
+            fora.add(str(r.get("cpf") or ""))
+        elif r.get("ato") == "avisar":
+            fora.discard(str(r.get("cpf") or ""))
+    return fora

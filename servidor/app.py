@@ -1054,7 +1054,25 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(429, str(e)) from None
         except acesso.CodigoInvalido as e:
             raise _problema(401, str(e)) from None
-        return {"token": token, "entidade": ent.apelido, "nome": ent.nome}
+        return _sem_lembranca(pedido, {"token": token,
+                                       "entidade": ent.apelido,
+                                       "nome": ent.nome})
+
+    def _sem_lembranca(pedido: Request, resposta: dict):
+        """OUTRA PESSOA ENTROU NESTE NAVEGADOR: a lembrança de "continuar
+        conectado" de quem veio antes morre aqui — no servidor e no
+        aparelho. Sem isto ela valia por semanas, e bastava saber o CPF da
+        primeira pessoa para retomar a sessão dela. Sem lembrança no
+        pedido, a resposta sai como sempre saiu."""
+        antiga = pedido.cookies.get("protocol_lembrar") or ""
+        if not antiga:
+            return resposta
+        portao.esquecer_lembranca(antiga)
+        saida = JSONResponse(resposta)
+        saida.set_cookie("protocol_lembrar", "", httponly=True,
+                         samesite="strict", secure=not cfg.modo_ensaio,
+                         path="/api", max_age=0)
+        return saida
 
     # ------------------------------------------------------------- a conta
     #
@@ -1191,7 +1209,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 raise _problema(401, contas_.CODIGO_NAO_VALE)
         _auditar(ent, "criar_conta", quem_hash=portao.marcar_cpf(cpf))
         _liberar_o_que_esperava(ent, cpf, conta)
-        return _abrir_para_a_conta(ent, cpf, conta)
+        return _sem_lembranca(pedido, _abrir_para_a_conta(ent, cpf, conta))
 
     @app.post("/api/conta/entrar")
     def entrar_na_conta(corpo: dict, pedido: Request) -> dict:
@@ -1213,7 +1231,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(401, contas_.NAO_CONFERE)
         aberta = _abrir_para_a_conta(ent, cpf, conta)
         if corpo.get("lembrar") is not True:
-            return aberta
+            return _sem_lembranca(pedido, aberta)
+        # Marcou a caixa: a lembrança de quem veio antes dá lugar à dela.
+        portao.esquecer_lembranca(pedido.cookies.get("protocol_lembrar") or "")
         # "CONTINUAR CONECTADO NESTE APARELHO": só quando a pessoa MARCA, e
         # só aqui — na entrada com a senha. Gestor e escritório entram por
         # código e não passam por esta rota.
@@ -1273,7 +1293,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             vale = (estado is not None and estado[0] == sessao.conta_serie
                     and portao.confere_com(sessao, cpf)
                     and _da_base(ent, cpf))
-        except HTTPException:
+        except Exception:  # noqa: BLE001
+            # QUALQUER falha fecha — banco fora, sindicato suspenso. A
+            # lembrança já foi gasta: a pessoa entra com a senha.
+            log.exception("retomada de conta falhou ent=%s", sessao.entidade)
             vale = False
         if not vale:
             # A sessão e a lembrança que acabaram de nascer morrem aqui.
@@ -1981,6 +2004,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # OS CONVITES: inscrição aberta pelo sindicato para uma tese ou
             # ação que alcança esta pessoa — tenha ela se cadastrado ou não.
             "inscricoes": _convites_do_filiado(ent, sessao, bool(linhas)),
+            # SE ELA RECEBE por e-mail os convites e lembretes de inscrição.
+            # A escolha é dela (`/api/avisos-de-inscricao`).
+            "avisos_de_inscricao": (_cpf_da_sessao(ent, sessao) or "?")
+            not in chamadas.nao_querem(ent.pasta(cfg.raiz)),
             # COM QUEM O CASO ESTÁ — também para quem ainda não enviou o
             # cadastro: quem se inscreve numa inscrição aberta vira caso de
             # um escritório antes de mandar documento.
@@ -3203,6 +3230,28 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(422, str(e)) from None
         return {"inscrito": True}
 
+    @app.post("/api/avisos-de-inscricao")
+    def preferir_avisos(pedido: Request,
+                        corpo: dict = Body(default_factory=dict)) -> dict:
+        """O filiado diz se quer receber por e-mail os convites e lembretes
+        de inscrição. NÃO ACEITA CPF: vale para quem abriu a sessão."""
+        sessao = _sessao_de(pedido)
+        ent = _entidade(sessao.entidade)
+        pasta = ent.pasta(cfg.raiz)
+        receber = corpo.get("receber")
+        cpf = _cpf_da_sessao(ent, sessao)
+        if not isinstance(receber, bool) or not cpf:
+            raise _problema(422, "diga se quer ou não receber os avisos")
+        _auditar(ent, "avisos_de_inscricao", quem_hash=sessao.cpf_hash,
+                 alvo_hash=sessao.cpf_hash)
+        try:
+            chamadas.preferir(pasta, cpf, receber=receber, base_de=lambda: (
+                ingestao.cpfs_da_base(cfg.banco_url if cfg.tem_banco else "",
+                                      ent.apelido, pasta)))
+        except chamadas.Recusada as e:
+            raise _problema(422, str(e)) from None
+        return {"receber": receber}
+
     @app.get("/api/entidade/{apelido}/chamadas")
     def ver_inscricoes(apelido: str, pedido: Request) -> dict:
         """Para o SINDICATO: as inscrições abertas e encerradas, quantos se
@@ -3211,7 +3260,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _auditar(ent, "ver_inscricoes", quem_hash=_sessao_de(pedido).cpf_hash)
         pasta = ent.pasta(cfg.raiz)
         todas_ = chamadas.todas(pasta)
-        alcance = _retrato_da_base(ent)["alcance"] if todas_ else {}
+        alcance = _retrato_da_base(ent)["alcance"]
         hoje = chamadas._hoje()
         cadastro_deles = escritorios.cadastrados(pasta)
         nomes = {e.id: e.nome for e in cadastro_deles}
@@ -3230,7 +3279,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 # rodada contar). Contagens.
                 **chamadas.envio(pasta, c.id),
             } for c in reversed(todas_)],
-            "opcoes": list(_opcoes_de_inscricao(ent).values()),
+            # CADA OPÇÃO DIZ QUANTOS ALCANÇA: abrir manda e-mail a essa
+            # gente toda, e o gestor vê o número antes de clicar.
+            "opcoes": [{**o, "podem": alcance.get(o["referencia"], 0)}
+                       for o in _opcoes_de_inscricao(ent).values()],
             "escritorios": [{"id": e.id, "nome": e.nome}
                             for e in cadastro_deles],
         }
@@ -3870,15 +3922,21 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     None)
         if marca not in triagem.MARCAS or tema is None:
             raise _problema(422, "este tema não está no seu radar")
-        mudou, nomes = False, []
+        mudou, nomes, inedito = False, [], False
         for x in visao["sindicatos"]:
             ent = _entidade(x["entidade"])
             _auditar(ent, "triar_radar", quem_hash=sessao.cpf_hash)
+            # O AVISO A QUEM OPERA SAI UMA VEZ por escritório e tema: ligar
+            # e desligar a marca não vira uma enxurrada de e-mails.
+            if not triagem.ja_interessou(ent.pasta(cfg.raiz),
+                                         x["escritorio_id"], tribunal, numero):
+                inedito = True
             if triagem.marcar(ent.pasta(cfg.raiz), x["escritorio_id"],
                               tribunal, numero, marca, quem=sessao.cpf_hash):
                 mudou = True
             nomes.append(f"{x['escritorio']} ({ent.nome})")
-        if mudou and marca == "interessa" and cfg.email_de_quem_opera:
+        if (mudou and inedito and marca == "interessa"
+                and cfg.email_de_quem_opera):
             # QUEM CUIDA DO CATÁLOGO FICA SABENDO. É o ponto da marca: o
             # tema só entra no catálogo por gente, e gente precisa saber.
             _despachar(lambda: correio.enviar_mensagem(

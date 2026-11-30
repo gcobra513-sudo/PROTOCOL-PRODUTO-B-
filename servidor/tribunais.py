@@ -372,6 +372,7 @@ def completar_teses_do_stf(temas: list[TemaLido], *, acompanhados: set[str],
     aproveitada enquanto o julgamento for o mesmo (a mesma data). Falha na
     busca não derruba a leitura: o tema fica sem tese, e a conta volta."""
     import dataclasses
+    import http.client
 
     guardadas = {t.numero: t for t in anteriores or () if t.tese}
     saida, falharam = [], 0
@@ -384,7 +385,9 @@ def completar_teses_do_stf(temas: list[TemaLido], *, acompanhados: set[str],
                 try:
                     t = dataclasses.replace(
                         t, tese=ler_tese_do_stf(baixar(t.numero), t.numero))
-                except (FonteIlegivel, OSError):
+                # `HTTPException` é a resposta cortada no meio, que não
+                # é `OSError`: sem ela aqui, a leitura inteira caía.
+                except (FonteIlegivel, OSError, http.client.HTTPException):
                     falharam += 1
         saida.append(t)
     return saida, falharam

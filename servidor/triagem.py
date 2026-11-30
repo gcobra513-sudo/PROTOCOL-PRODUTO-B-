@@ -59,3 +59,23 @@ def de(pasta: pathlib.Path, escritorio: str) -> dict[tuple[str, str], str]:
         else:
             saida.pop(chave, None)
     return saida
+
+
+def ja_interessou(pasta: pathlib.Path, escritorio: str, tribunal: str,
+                  numero: str) -> bool:
+    """Este escritório já marcou este tema como de interesse ALGUMA vez?
+    É o que decide se quem cuida do catálogo já foi avisado."""
+    caminho = pasta / ARQUIVO
+    if not caminho.is_file():
+        return False
+    for bruta in caminho.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(bruta)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(r, dict) and r.get("escritorio") == escritorio
+                and r.get("tribunal") == tribunal
+                and r.get("numero") == numero
+                and r.get("marca") == "interessa"):
+            return True
+    return False

@@ -14,7 +14,7 @@ import { useEffect, useState } from "react";
 
 import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
 import * as api from "../lib/envio";
-import { convitesDitos } from "../lib/painel";
+import { convitesDitos, emailsDaInscricao } from "../lib/painel";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
 
 export function Parceiros({ entidade, token }: { entidade: string; token: string }) {
@@ -314,7 +314,8 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
           </div>
           <p className="text-[15px] text-tinta/80">
             Ao abrir, os filiados alcançados que têm e-mail no cadastro do sindicato são avisados por e-mail.
-            A cinco dias do prazo, quem não se inscreveu recebe um lembrete, uma vez.
+            A cinco dias do prazo, quem não se inscreveu recebe um lembrete, uma vez.{" "}
+            <strong>{emailsDaInscricao(visao.opcoes.find((o) => o.referencia === referencia)?.podem ?? 0)}</strong>
           </p>
         </div>
       ) : null}
@@ -343,7 +344,8 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
                   {c.escritorio.nome} quer abrir esta inscrição. Se você liberar,{" "}
                   <strong>{c.podem}</strong> {c.podem === 1 ? "filiado vê" : "filiados veem"} o convite
                   e podem se inscrever até {api.diaDito(c.ate)}. Quem tem e-mail no cadastro do
-                  sindicato é avisado por e-mail, em nome do sindicato, e lembrado uma vez perto do prazo.
+                  sindicato é avisado por e-mail, em nome do sindicato, e lembrado uma vez perto do prazo.{" "}
+                  <strong>{emailsDaInscricao(c.podem)}</strong>
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Botao tipo="principal" tamanho="pequeno" disabled={indo}

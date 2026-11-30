@@ -62,6 +62,10 @@ HORAS_DA_SESSAO = 4
 #: conectado" ainda entra sozinho. Cada visita renova. Botão, não medição:
 #: um mês cobre quem entra uma vez para ver o andamento e volta no seguinte.
 DIAS_DA_LEMBRANCA = 30
+#: E o prazo TOTAL, contado da entrada com a senha. Sem ele, quem levasse a
+#: lembrança de alguém e a usasse antes do dono a renovaria para sempre.
+#: Passado isto, o aparelho pede a senha de novo.
+DIAS_NO_MAXIMO_DA_LEMBRANCA = 90
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS codigos (
@@ -573,15 +577,20 @@ class Portao:
     # ------------------------------------------------ continuar conectado
 
     def _nova_lembranca(self, cx, entidade: str, cpf_hash: str,
-                        serie: str) -> str:
+                        serie: str, nascida_em: str = "") -> str:
+        """`nascida_em` é de quando a pessoa entrou COM A SENHA: a troca a
+        cada uso carrega essa data, e é dela que o prazo total se conta."""
         agora = _agora()
+        nascida = nascida_em or _iso(agora)
+        fim = min(_iso(agora + dt.timedelta(days=DIAS_DA_LEMBRANCA)),
+                  _iso(dt.datetime.fromisoformat(nascida)
+                       + dt.timedelta(days=DIAS_NO_MAXIMO_DA_LEMBRANCA)))
         lembranca = secrets.token_urlsafe(32)
         cx.execute(
             "INSERT INTO lembrancas (token_hash, entidade, cpf_hash, "
             "conta_serie, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?)",
             (self.marcar("lembranca|" + lembranca), entidade, cpf_hash,
-             serie, _iso(agora),
-             _iso(agora + dt.timedelta(days=DIAS_DA_LEMBRANCA))))
+             serie, nascida, fim))
         return lembranca
 
     def lembrar(self, entidade: str, cpf: str, serie: str) -> str:
@@ -605,14 +614,14 @@ class Portao:
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
             linha = cx.execute(
-                "SELECT entidade, cpf_hash, conta_serie FROM lembrancas "
-                "WHERE token_hash = ? AND expira_em >= ?",
+                "SELECT entidade, cpf_hash, conta_serie, criado_em "
+                "FROM lembrancas WHERE token_hash = ? AND expira_em >= ?",
                 (marca, _iso(agora))).fetchone()
             cx.execute("DELETE FROM lembrancas WHERE token_hash = ?", (marca,))
             if linha is None:
                 cx.execute("COMMIT")
                 raise SessaoInvalida("sessão inválida ou expirada")
-            entidade, cpf_hash, serie = linha
+            entidade, cpf_hash, serie, nascida = linha
             token = secrets.token_urlsafe(32)
             cx.execute(
                 "INSERT INTO sessoes (token_hash, entidade, cpf_hash, "
@@ -620,7 +629,8 @@ class Portao:
                 "VALUES (?, ?, ?, ?, ?, 1, ?)",
                 (self.marcar(token), entidade, cpf_hash, _iso(agora),
                  _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)), serie))
-            nova = self._nova_lembranca(cx, entidade, cpf_hash, serie)
+            nova = self._nova_lembranca(cx, entidade, cpf_hash, serie,
+                                        nascida)
             cx.execute("COMMIT")
         return token, nova, Sessao(entidade=entidade, cpf_hash=cpf_hash,
                                    por_conta=True, conta_serie=serie,

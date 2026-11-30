@@ -382,6 +382,156 @@ def teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez():
 TESTES.append(teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez)
 
 
+def teste_o_passo_conta_o_tempo_do_proprio_envio():
+    """30/11/2026, medido: com a pausa SOMADA ao tempo de cada envio, "2 por
+    segundo" virava bem menos com um servidor de e-mail de verdade, e 40 mil
+    convites não cabiam nas voltas do dia. O passo é o intervalo entre o
+    COMEÇO de um envio e o do seguinte."""
+    secao("o passo do envio")
+    pasta = pasta_nova()
+    abrir(pasta)
+    relogio = [0.0]
+    dormidas = []
+
+    class Lento(Correio):
+        def enviar_mensagem(self, destino, assunto, corpo):
+            relogio[0] += 0.3            # o servidor de e-mail leva 0,3 s
+            super().enviar_mensagem(destino, assunto, corpo)
+
+    def dormir(s):
+        dormidas.append(round(s, 3))
+        relogio[0] += s
+
+    avisar(pasta, Lento(), {CHAVE: {A: False, B: False, C: False}}, pausa=0.5,
+           relogio=lambda: relogio[0], dormir=dormir)
+    checa(dormidas == [0.2, 0.2], f"a pausa não descontou o tempo do envio: {dormidas}")
+    # ENVIO MAIS LENTO QUE O PASSO: não dorme, e não dorme negativo.
+    pasta = pasta_nova()
+    abrir(pasta)
+    dormidas.clear()
+    avisar(pasta, Lento(), {CHAVE: {A: False, B: False}}, pausa=0.1,
+           relogio=lambda: relogio[0], dormir=dormir)
+    checa(dormidas == [], f"dormiu com o envio já mais lento que o passo: {dormidas}")
+    print("  ok     o intervalo é entre começos; envio lento não soma pausa")
+
+
+TESTES.append(teste_o_passo_conta_o_tempo_do_proprio_envio)
+
+
+def teste_quem_nao_quer_os_avisos_nao_recebe():
+    """30/11/2026. O convite e os lembretes são do sindicato para o filiado
+    dele, mas quem diz "não quero receber" tem de ser atendido — e pode
+    mudar de ideia. A escolha é da pessoa, e sai com o apagamento."""
+    secao("não quero receber")
+    pasta = pasta_nova()
+    c = abrir(pasta)
+    base = lambda: {A, B, C}  # noqa: E731
+    checa(chamadas.nao_querem(pasta) == set(), "alguém já nasce sem querer")
+    checa(chamadas.preferir(pasta, B, receber=False, base_de=base) is True
+          and chamadas.preferir(pasta, B, receber=False, base_de=base) is False
+          and chamadas.nao_querem(pasta) == {B}, "dizer que não quer")
+    try:
+        chamadas.preferir(pasta, D, receber=False, base_de=base)
+        checa(False, "guardou a preferência de quem não é da base")
+    except chamadas.Recusada:
+        pass
+    quadro = {CHAVE: {A: False, B: False}}
+    correio = Correio()
+    r = avisar(pasta, correio, quadro, hoje="2026-12-01")
+    checa(correio.para() == [EMAILS[A]] and r["convites"] == 1 and r["sem_email"] == 0,
+          f"CONVIDOU QUEM DISSE QUE NÃO QUER: {correio.para()} {r}")
+    checa("Minhas ações" in correio.idos[0][2] and "não receber" in correio.idos[0][2],
+          f"o convite não diz como parar de receber: {correio.idos[0][2]}")
+    # NEM O LEMBRETE de quem não se inscreveu, nem o de documentos.
+    chamadas.preferir(pasta, A, receber=False, base_de=base)
+    chamadas.inscrever(pasta, c.id, C, base_de=base, hoje="2026-12-02")
+    chamadas.preferir(pasta, C, receber=False, base_de=base)
+    perto = Correio()
+    avisar(pasta, perto, {CHAVE: {A: False, B: False, C: True}}, hoje="2026-12-16")
+    checa(perto.aos_filiados() == [], f"LEMBROU QUEM DISSE QUE NÃO QUER: {perto.para()}")
+    # MUDOU DE IDEIA: volta a receber.
+    chamadas.preferir(pasta, B, receber=True, base_de=base)
+    volta = Correio()
+    avisar(pasta, volta, quadro, hoje="2026-12-03")
+    checa([d for d, _, _ in volta.aos_filiados()] == [EMAILS[B]], f"voltou a querer e não recebeu: {volta.para()}")
+    # O APAGAMENTO leva a preferência junto.
+    chamadas.remover_pessoa(pasta, A)
+    checa(A not in (pasta / chamadas.ARQUIVO).read_text("utf-8") and A not in chamadas.nao_querem(pasta),
+          "a preferência de quem foi apagado ficou no arquivo")
+    print("  ok     quem não quer não recebe nenhum dos três; volta atrás; sai com o apagamento")
+
+
+TESTES.append(teste_quem_nao_quer_os_avisos_nao_recebe)
+
+
+def teste_achados_da_revisao_de_seguranca():
+    """Revisão independente de 30/11/2026."""
+    secao("a revisão de segurança")
+    # 1. QUEM PEDIU PARA SAIR DURANTE A RODADA NÃO RECEBE. A fila é montada
+    # no começo e o envio leva horas: a base é conferida de novo antes de
+    # CADA lote, e não só na hora de anotar.
+    pasta = pasta_nova()
+    abrir(pasta)
+    muitos = {cpf(400 + n): False for n in range(9)}
+    emails = {k: f"r{n}@exemplo.invalid" for n, k in enumerate(sorted(muitos))}
+    saiu = sorted(muitos)[7]
+    conferencias = []
+
+    def ainda(cpfs):
+        conferencias.append(list(cpfs))
+        # Depois do primeiro lote, uma pessoa do terceiro é apagada.
+        return set(cpfs) - ({saiu} if len(conferencias) > 1 else set())
+
+    correio = Correio()
+    convocacao.avisar(pasta, sindicato="S", onde="o portal", correio=correio,
+                      quadro={CHAVE: muitos}, email_de=emails.get, ainda_na_base=ainda,
+                      hoje="2026-12-01", lote=3)
+    checa(emails[saiu] not in correio.para() and len(correio.idos) == 8,
+          f"MANDOU E-MAIL A QUEM JÁ TINHA SIDO APAGADO: {len(correio.idos)} idos")
+
+    # 2. O LEMBRETE DE DOCUMENTOS TEM O MESMO FREIO do convite: anota por
+    # lote, para no tempo e não insiste com o correio fora.
+    pasta = pasta_nova()
+    c = abrir(pasta)
+    base = lambda: set(muitos)  # noqa: E731
+    for k in muitos:
+        chamadas.inscrever(pasta, c.id, k, base_de=base, hoje="2026-12-01")
+    devem = {CHAVE: {k: True for k in muitos}}
+    def rodar(correio, **mais):
+        return convocacao.avisar(pasta, sindicato="S", onde="o portal", correio=correio, quadro=devem,
+                                 email_de=emails.get, ainda_na_base=lambda cpfs: set(cpfs),
+                                 hoje="2026-12-16", **mais)
+    conta = iter(range(1000))
+    primeiro = Correio()
+    r = rodar(primeiro, acabou=lambda: next(conta) >= 4, lote=2)
+    dos_filiados = lambda c: [d for d, _, _ in c.idos if d in emails.values()]  # noqa: E731
+    checa(0 < len(dos_filiados(primeiro)) < 9 and r["restam"] > 0,
+          f"o lembrete de documentos não parou no tempo: {len(dos_filiados(primeiro))} {r}")
+    checa(len(chamadas.lembrados(pasta, c.id, c.ate)) == len(dos_filiados(primeiro)),
+          "o que saiu antes de parar não ficou anotado: seria mandado de novo")
+    segundo = Correio()
+    rodar(segundo)
+    checa(len(dos_filiados(primeiro)) + len(dos_filiados(segundo)) == 9
+          and not set(dos_filiados(primeiro)) & set(dos_filiados(segundo)),
+          "o lembrete de documentos repetiu ou deixou alguém")
+    pasta = pasta_nova()
+    c = abrir(pasta)
+    for k in muitos:
+        chamadas.inscrever(pasta, c.id, k, base_de=base, hoje="2026-12-01")
+    r = rodar(Correio(falha_para={"*"}))
+    checa(r["falharam"] <= convocacao.FALHAS_SEGUIDAS + 1, f"insistiu com o correio fora: {r}")
+
+    # 6. O RESUMO E A RODADA anotam com a trava do apagamento: sem ela, o
+    # apagamento que reescreve o arquivo no mesmo instante perde a linha.
+    import inspect
+    for f in (chamadas.anotar_resumo, chamadas.anotar_rodada):
+        checa("TRAVA_DO_APAGAMENTO" in inspect.getsource(f), f"{f.__name__} escreve sem a trava")
+    print("  ok     confere a base antes de cada lote; o lembrete tem freio; anota com a trava")
+
+
+TESTES.append(teste_achados_da_revisao_de_seguranca)
+
+
 def main() -> int:
     print("=" * 70)
     print("CONVOCAÇÃO — os avisos por e-mail da inscrição com data limite")

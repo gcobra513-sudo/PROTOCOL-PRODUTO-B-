@@ -5745,6 +5745,11 @@ def teste_a_inscricao_de_ponta_a_ponta():
     daqui_a = lambda dias: (dt.date.today() + dt.timedelta(days=dias)).isoformat()  # noqa: E731
 
     antes = cliente.get(rota, headers=g()).json()
+    # QUANTOS E-MAILS ABRIR VAI MANDAR: cada opção diz quantos alcança, antes
+    # de o gestor clicar.
+    checa(all(isinstance(o.get("podem"), int) for o in antes["opcoes"])
+          and next(o for o in antes["opcoes"] if o["referencia"] == "GIFA-2006")["podem"] >= 2,
+          f"as opções não dizem quantos cada uma alcança: {antes['opcoes']}")
     checa(antes["chamadas"] == [] and any(o["referencia"] == "GIFA-2006" for o in antes["opcoes"])
           and {e["id"] for e in antes["escritorios"]} == {"exemplo-a", "exemplo-b"},
           f"antes de abrir: {str(antes)[:300]}")
@@ -5887,6 +5892,18 @@ def teste_o_escritorio_tria_o_radar():
     checa(len(para_nos) == 1 and "Tema 2001" in para_nos[0] and "STJ" in para_nos[0]
           and "Escritório de Exemplo A" in para_nos[0] and "2002" not in para_nos[0],
           f"o aviso a quem cuida do catálogo: {idos}")
+    # LIGAR E DESLIGAR "interessa" não vira uma enxurrada de e-mails a quem
+    # opera: o aviso de um tema sai UMA vez por escritório.
+    idos.clear()
+    remetente.ParaArquivo.enviar_mensagem = (
+        lambda self, destino, assunto, corpo: idos.append((destino, assunto + " " + corpo)))
+    try:
+        for _ in range(3):
+            cliente.post(rota, json={**interessa, "marca": ""}, headers=adv_a())
+            cliente.post(rota, json=interessa, headers=adv_a())
+    finally:
+        remetente.ParaArquivo.enviar_mensagem = original
+    checa(idos == [], f"alternar a marca mandou {len(idos)} e-mail(s) a quem opera")
     checa(ver(adv_a()) == {"2001": "interessa", "2002": "nao_interessa"},
           f"a marca não voltou na tela: {ver(adv_a())}")
     # A TRIAGEM É DE CADA ESCRITÓRIO: o outro não herda.
@@ -5950,6 +5967,20 @@ def teste_os_avisos_da_inscricao_saem_pela_ferramenta():
     visto = cliente.get(rota, headers=g()).json()["chamadas"][0]
     checa(visto["convidados"] == 1 and visto["sem_email"] == 0,
           f"o gestor não vê quantos convites saíram: {visto}")
+    # "NÃO QUERO RECEBER": é do filiado, na sessão dele, e sem CPF no pedido.
+    fil_a = lambda: _de(cliente, A, entidade)  # noqa: E731
+    checa(cliente.get("/api/minhas-acoes", headers=fil_a()).json().get("avisos_de_inscricao") is True,
+          "a tela não diz que a pessoa recebe os avisos")
+    checa(cliente.post("/api/avisos-de-inscricao", json={"receber": False}).status_code == 401
+          and cliente.post("/api/avisos-de-inscricao", json={"receber": "talvez"}, headers=fil_a()).status_code == 422,
+          "aceitou a preferência sem sessão, ou sem dizer sim ou não")
+    r = cliente.post("/api/avisos-de-inscricao", json={"receber": False}, headers=fil_a())
+    checa(r.status_code == 200 and r.json() == {"receber": False}
+          and cliente.get("/api/minhas-acoes", headers=fil_a()).json().get("avisos_de_inscricao") is False
+          and chamadas.nao_querem(ent.pasta(raiz)) == {A},
+          f"não querer receber: {r.status_code} {r.text[:150]}")
+    cliente.post("/api/avisos-de-inscricao", json={"receber": True}, headers=fil_a())
+    checa(chamadas.nao_querem(ent.pasta(raiz)) == set(), "voltar a receber")
     antes = (ent.pasta(raiz) / chamadas.ARQUIVO).read_text("utf-8")
     r = ferramenta()
     checa(r.returncode == 0 and (ent.pasta(raiz) / chamadas.ARQUIVO).read_text("utf-8") == antes,

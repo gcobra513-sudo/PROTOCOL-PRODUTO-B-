@@ -40,7 +40,7 @@ sys.path.insert(0, str(RAIZ))
 
 from nucleo import motor, pendencia  # noqa: E402
 from servidor import (banco, chamadas, convocacao, entidades,  # noqa: E402
-                      remetente, retrato_da_base, rol, validacao)
+                      ingestao, remetente, retrato_da_base, rol, validacao)
 
 #: O mesmo número de `servidor/agenda.AINDA_HA`.
 AINDA_HA = 4
@@ -105,11 +105,22 @@ def main() -> int:
     except (rol.RolAusente, ValueError):
         email_de = lambda _cpf: None  # noqa: E731
 
+    # QUEM PEDIU PARA SAIR tem um marcador guardado ANTES de os dados dele
+    # serem apagados. Um apagamento que morresse no meio deixaria a pessoa
+    # na base: aqui ela já não conta. (Sem o segredo — em ensaio — não há
+    # como reconhecer o marcador, e vale só a base.)
+    marcador_de = (ingestao.marcador_pelo_ambiente()
+                   if os.environ.get("PROTOCOL_SEGREDO", "").strip() else None)
+
     def ainda_na_base(cpfs) -> set[str]:
         if banco_url:
-            return {validacao.so_digitos(r["linha"].get("cpf") or "")
-                    for r in banco.base(banco_url, ent.apelido,
-                                        cpfs=list(cpfs))}
+            vivos = {validacao.so_digitos(r["linha"].get("cpf") or "")
+                     for r in banco.base(banco_url, ent.apelido,
+                                         cpfs=list(cpfs))}
+            if marcador_de is not None and vivos:
+                apagados = banco.tombstones(banco_url, ent.apelido)
+                vivos = {c for c in vivos if marcador_de(c) not in apagados}
+            return vivos
         try:
             do_rol = {validacao.so_digitos(k)
                       for k in rol.carregar(pasta).por_cpf}

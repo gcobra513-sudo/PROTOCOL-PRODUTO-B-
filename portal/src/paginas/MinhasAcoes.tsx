@@ -437,6 +437,25 @@ export function MinhasAcoes({
           que pede uma decisão da pessoa. */}
       <Convites convites={dados.inscricoes ?? []} token={token}
                 onMudou={() => setVersao((v) => v + 1)} onCadastrar={onCadastrar} />
+      {/* A ESCOLHA É DELA: os convites e lembretes de inscrição chegam por
+          e-mail, e quem não quer desliga aqui. O convite continua na tela. */}
+      <p className="text-[15px] text-tinta/70">
+        {dados.avisos_de_inscricao === false
+          ? "Você não recebe por e-mail os avisos de inscrição do sindicato. "
+          : "O sindicato avisa você por e-mail quando abre uma inscrição. "}
+        <button
+          type="button"
+          className="min-h-[44px] font-medium text-acento underline"
+          onClick={() =>
+            void api
+              .preferirAvisos(token, dados.avisos_de_inscricao === false)
+              .then(() => setVersao((v) => v + 1))
+              .catch(() => undefined)
+          }
+        >
+          {dados.avisos_de_inscricao === false ? "Voltar a receber" : "Não quero receber"}
+        </button>
+      </p>
       <Cartao
         titulo={dados.filiado ? `Olá, ${dados.filiado}` : "Minhas ações"}
         explicacao={resumo(dados.acoes, doFiliado)}
