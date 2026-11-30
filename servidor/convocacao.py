@@ -119,9 +119,32 @@ def mensagem_de_resumo(*, sindicato: str, rotulo: str, novos: int,
     )
 
 
+class _NoPasso:
+    """O correio, no passo que o serviço de e-mail aceita.
+
+    O PASSO É O INTERVALO ENTRE O COMEÇO DE UM ENVIO E O DO SEGUINTE. Somar
+    a pausa ao tempo do próprio envio fazia "2 por segundo" virar bem menos
+    com um servidor de verdade — e 40 mil convites deixavam de caber nas
+    voltas do dia (`agenda.VOLTAS_DA_CONVOCACAO`)."""
+
+    def __init__(self, dentro, pausa: float, relogio, dormir) -> None:
+        self._dentro, self._pausa = dentro, pausa
+        self._relogio, self._dormir = relogio, dormir
+        self._ultimo: float | None = None
+
+    def enviar_mensagem(self, destino: str, assunto: str, corpo: str) -> None:
+        if self._ultimo is not None:
+            falta = self._ultimo + self._pausa - self._relogio()
+            if falta > 0:
+                self._dormir(falta)
+        self._ultimo = self._relogio()
+        self._dentro.enviar_mensagem(destino, assunto, corpo)
+
+
 def avisar(pasta: pathlib.Path, *, sindicato: str, onde: str, correio,
            quadro: dict, email_de, ainda_na_base, hoje: str | None = None,
-           acabou=lambda: False, pausa: float = 0.0, lote: int = LOTE) -> dict:
+           acabou=lambda: False, pausa: float = 0.0, lote: int = LOTE,
+           relogio=time.monotonic, dormir=time.sleep) -> dict:
     """Manda o que há por mandar, e devolve a conta. Não levanta por e-mail
     que falhou: `falharam` e `restam` dizem a quem chama o que ficou.
 
@@ -130,6 +153,8 @@ def avisar(pasta: pathlib.Path, *, sindicato: str, onde: str, correio,
     depende da pessoa mandar alguma coisa.
     """
     hoje = hoje or chamadas._hoje()
+    if pausa:
+        correio = _NoPasso(correio, pausa, relogio, dormir)
     conta = {"convites": 0, "sem_email": 0, "lembretes": 0, "ultimas": 0,
              "escritorios": 0, "falharam": 0, "restam": 0}
     todas = chamadas.todas(pasta)
@@ -199,9 +224,6 @@ def _lembrar(pasta, c, sindicato, onde, correio, quadro, email_de,
             foram.append(cpf)
         except Exception:  # noqa: BLE001
             conta["falharam"] += 1
-        # O MESMO PASSO do convite: os inscritos podem ser milhares.
-        if pausa:
-            time.sleep(pausa)
     if foram:
         conta["lembretes"] += chamadas.anotar_avisos(
             pasta, "lembrete", c.id, foram, ainda_na_base=ainda_na_base,
@@ -250,8 +272,6 @@ def _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
         foram.append(cpf)
         if len(foram) >= lote:
             anotar()
-        if pausa:
-            time.sleep(pausa)
     anotar()
 
 
@@ -295,8 +315,6 @@ def _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
         foram.append(cpf)
         if len(foram) >= lote:
             anotar()
-        if pausa:
-            time.sleep(pausa)
     else:
         # SÓ A RODADA QUE CHEGOU AO FIM sabe quantos não têm e-mail.
         if fila or chamadas.envio(pasta, c.id)["sem_email"] is None:

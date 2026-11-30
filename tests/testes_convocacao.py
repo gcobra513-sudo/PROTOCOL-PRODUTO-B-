@@ -382,6 +382,42 @@ def teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez():
 TESTES.append(teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez)
 
 
+def teste_o_passo_conta_o_tempo_do_proprio_envio():
+    """30/11/2026, medido: com a pausa SOMADA ao tempo de cada envio, "2 por
+    segundo" virava bem menos com um servidor de e-mail de verdade, e 40 mil
+    convites não cabiam nas voltas do dia. O passo é o intervalo entre o
+    COMEÇO de um envio e o do seguinte."""
+    secao("o passo do envio")
+    pasta = pasta_nova()
+    abrir(pasta)
+    relogio = [0.0]
+    dormidas = []
+
+    class Lento(Correio):
+        def enviar_mensagem(self, destino, assunto, corpo):
+            relogio[0] += 0.3            # o servidor de e-mail leva 0,3 s
+            super().enviar_mensagem(destino, assunto, corpo)
+
+    def dormir(s):
+        dormidas.append(round(s, 3))
+        relogio[0] += s
+
+    avisar(pasta, Lento(), {CHAVE: {A: False, B: False, C: False}}, pausa=0.5,
+           relogio=lambda: relogio[0], dormir=dormir)
+    checa(dormidas == [0.2, 0.2], f"a pausa não descontou o tempo do envio: {dormidas}")
+    # ENVIO MAIS LENTO QUE O PASSO: não dorme, e não dorme negativo.
+    pasta = pasta_nova()
+    abrir(pasta)
+    dormidas.clear()
+    avisar(pasta, Lento(), {CHAVE: {A: False, B: False}}, pausa=0.1,
+           relogio=lambda: relogio[0], dormir=dormir)
+    checa(dormidas == [], f"dormiu com o envio já mais lento que o passo: {dormidas}")
+    print("  ok     o intervalo é entre começos; envio lento não soma pausa")
+
+
+TESTES.append(teste_o_passo_conta_o_tempo_do_proprio_envio)
+
+
 def main() -> int:
     print("=" * 70)
     print("CONVOCAÇÃO — os avisos por e-mail da inscrição com data limite")
