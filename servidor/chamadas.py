@@ -1,0 +1,292 @@
+"""
+A INSCRIÇÃO COM DATA LIMITE.
+
+Quando o tribunal muda o entendimento e um escritório parceiro vai entrar
+com a ação, o SINDICATO abre a inscrição: para qual tese (ou ação), com qual
+escritório, até que dia. O filiado alcançado vê o convite na tela dele e
+decide se entra. Quem se inscreve é encaminhado àquele escritório — que
+passa a ver os documentos e o contato dele, e ele é avisado disso antes de
+clicar.
+
+AS REGRAS:
+
+1. **Quem abre é o sindicato.** É ele quem fala com o filiado; o escritório
+   aparece pelo nome. O que acontece dentro do escritório depois (montar a
+   peça, propor a ação) não é assunto daqui: isto termina em "inscrito, com
+   a documentação".
+
+2. **O prazo vale até o dia, inclusive, e não se encurta.** Prorrogar é
+   para a frente. Quem leu "até dia 20" não pode descobrir no dia 15 que
+   acabou no dia 14 — para acabar antes, o sindicato ENCERRA, e isso é um
+   ato com nome.
+
+3. **Inscrever é do filiado, e sair também.** Ninguém é inscrito por
+   planilha nem por terceiro: é a decisão dele de mostrar os documentos a
+   um escritório.
+
+4. **Uma inscrição aberta por tese.** Duas, com escritórios ou prazos
+   diferentes, fariam a mesma pessoa receber dois convites para a mesma
+   coisa.
+
+5. **Só fica guardado quem é da base**, como no rol e nos encaminhamentos —
+   e o apagamento a pedido tira a pessoa daqui (`remover_pessoa`).
+
+O ARQUIVO (`inscricoes.jsonl`) é uma linha por ato. Não guarda texto livre.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import secrets
+from dataclasses import dataclass
+
+from . import deposito, escritorios, validacao
+
+ARQUIVO = "inscricoes.jsonl"
+#: Prazo máximo de uma inscrição, em dias. Inscrição "até 2029" é erro de
+#: digitação, não decisão.
+PRAZO_MAXIMO_EM_DIAS = 365
+TRILHAS = ("ajuizar", "executar")
+
+
+class Recusada(ValueError):
+    """O pedido não pode ser atendido, e a mensagem diz por quê."""
+
+
+@dataclass(frozen=True)
+class Chamada:
+    id: str
+    referencia: str
+    trilha: str
+    rotulo: str
+    escritorio: str
+    ate: str            # AAAA-MM-DD, o último dia em que se inscreve
+    aberta_desde: str
+    encerrada: bool = False
+
+    def aberta_em(self, hoje: str) -> bool:
+        return not self.encerrada and hoje <= self.ate
+
+
+def _hoje() -> str:
+    # O DIA DE BRASÍLIA: "até dia 20" é até a meia-noite daqui, não a de
+    # Londres — três horas de diferença fechariam a inscrição às 21h.
+    return (dt.datetime.now(dt.UTC) - dt.timedelta(hours=3)).date().isoformat()
+
+
+def _agora() -> str:
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
+def _linhas(pasta: pathlib.Path) -> list[dict]:
+    caminho = pasta / ARQUIVO
+    if not caminho.is_file():
+        return []
+    saida = []
+    for bruta in caminho.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(bruta)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(r, dict):
+            saida.append(r)
+    return saida
+
+
+def _anexar(pasta: pathlib.Path, registro: dict) -> None:
+    deposito.anexar_com_fsync(
+        pasta / ARQUIVO,
+        json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _estado(pasta: pathlib.Path):
+    """({id: Chamada}, {id: {cpf, ...}}), na ordem em que foram abertas."""
+    abertas: dict[str, Chamada] = {}
+    inscritos_: dict[str, set[str]] = {}
+    for r in _linhas(pasta):
+        ato, ident = r.get("ato"), str(r.get("id") or "")
+        if ato == "aberta":
+            abertas[ident] = Chamada(
+                id=ident, referencia=str(r.get("referencia") or ""),
+                trilha=str(r.get("trilha") or ""),
+                rotulo=str(r.get("rotulo") or ""),
+                escritorio=str(r.get("escritorio") or ""),
+                ate=str(r.get("ate") or ""),
+                aberta_desde=str(r.get("quando") or ""))
+            inscritos_.setdefault(ident, set())
+        elif ident not in abertas:
+            continue
+        elif ato == "prorrogada":
+            atual = abertas[ident]
+            abertas[ident] = Chamada(**{**atual.__dict__,
+                                        "ate": str(r.get("ate") or atual.ate)})
+        elif ato == "encerrada":
+            abertas[ident] = Chamada(**{**abertas[ident].__dict__,
+                                        "encerrada": True})
+        elif ato == "inscrita":
+            inscritos_[ident].add(str(r.get("cpf") or ""))
+        elif ato == "saiu":
+            inscritos_[ident].discard(str(r.get("cpf") or ""))
+    return abertas, inscritos_
+
+
+def _dia(valor: str) -> dt.date:
+    try:
+        return dt.date.fromisoformat((valor or "").strip())
+    except ValueError:
+        raise Recusada("diga a data limite como dia, mês e ano") from None
+
+
+def todas(pasta: pathlib.Path) -> tuple[Chamada, ...]:
+    return tuple(_estado(pasta)[0].values())
+
+
+def por_id(pasta: pathlib.Path, ident: str) -> Chamada | None:
+    return _estado(pasta)[0].get(ident)
+
+
+def inscritos(pasta: pathlib.Path, ident: str) -> set[str]:
+    return set(_estado(pasta)[1].get(ident, set()))
+
+
+def de_cpf(pasta: pathlib.Path, cpf: str) -> set[str]:
+    """As inscrições (ids) em que esta pessoa está."""
+    digitos = validacao.so_digitos(cpf)
+    return {i for i, quem in _estado(pasta)[1].items() if digitos in quem}
+
+
+def abrir(pasta: pathlib.Path, *, referencia: str, trilha: str, rotulo: str,
+          escritorio: str, ate: str, quem: str,
+          hoje: str | None = None) -> Chamada:
+    hoje = hoje or _hoje()
+    referencia, rotulo = (referencia or "").strip(), (rotulo or "").strip()
+    if not referencia or not rotulo:
+        raise Recusada("diga para qual tese ou ação é a inscrição")
+    if trilha not in TRILHAS:
+        raise Recusada("a inscrição é para ajuizar ou para executar")
+    limite = _dia(ate)
+    if limite.isoformat() < hoje:
+        raise Recusada("a data limite já passou")
+    if (limite - dt.date.fromisoformat(hoje)).days > PRAZO_MAXIMO_EM_DIAS:
+        raise Recusada("a data limite está a mais de um ano — confira o ano")
+    if escritorios.por_id(pasta, escritorio) is None:
+        raise Recusada("este escritório não está entre os parceiros do "
+                       "sindicato")
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        for c in _estado(pasta)[0].values():
+            if c.referencia == referencia and c.aberta_em(hoje):
+                raise Recusada(
+                    "já há uma inscrição aberta para isto. Prorrogue ou "
+                    "encerre aquela antes de abrir outra.")
+        nova = Chamada(id=secrets.token_hex(8), referencia=referencia,
+                       trilha=trilha, rotulo=rotulo[:200],
+                       escritorio=escritorio, ate=limite.isoformat(),
+                       aberta_desde=_agora())
+        _anexar(pasta, {"ato": "aberta", "id": nova.id,
+                        "referencia": nova.referencia, "trilha": nova.trilha,
+                        "rotulo": nova.rotulo, "escritorio": nova.escritorio,
+                        "ate": nova.ate, "quando": nova.aberta_desde,
+                        "quem": quem})
+    return nova
+
+
+def _a_que_existe(pasta: pathlib.Path, ident: str) -> Chamada:
+    achada = _estado(pasta)[0].get(ident)
+    if achada is None:
+        raise Recusada("esta inscrição não existe")
+    return achada
+
+
+def prorrogar(pasta: pathlib.Path, ident: str, ate: str, *,
+              hoje: str | None = None) -> Chamada:
+    limite = _dia(ate).isoformat()
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        atual = _a_que_existe(pasta, ident)
+        if atual.encerrada:
+            raise Recusada("esta inscrição já foi encerrada")
+        if limite <= atual.ate:
+            raise Recusada(
+                "o prazo só anda para a frente. Para acabar antes, encerre "
+                "a inscrição.")
+        if (dt.date.fromisoformat(limite)
+                - dt.date.fromisoformat(hoje or _hoje())).days \
+                > PRAZO_MAXIMO_EM_DIAS:
+            raise Recusada("a data limite está a mais de um ano — confira o "
+                           "ano")
+        _anexar(pasta, {"ato": "prorrogada", "id": ident, "ate": limite,
+                        "quando": _agora()})
+    return _a_que_existe(pasta, ident)
+
+
+def encerrar(pasta: pathlib.Path, ident: str) -> Chamada:
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        if not _a_que_existe(pasta, ident).encerrada:
+            _anexar(pasta, {"ato": "encerrada", "id": ident,
+                            "quando": _agora()})
+    return _a_que_existe(pasta, ident)
+
+
+def inscrever(pasta: pathlib.Path, ident: str, cpf: str, *, base_de,
+              hoje: str | None = None) -> bool:
+    """A pessoa entra na inscrição. `False` se já estava.
+
+    `base_de()` é chamada DENTRO da trava do apagamento: quem pediu para
+    sair entre a tela e o clique não volta ao arquivo."""
+    digitos = validacao.so_digitos(cpf)
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        chamada = _a_que_existe(pasta, ident)
+        if not chamada.aberta_em(hoje or _hoje()):
+            raise Recusada("as inscrições para isto já encerraram")
+        if digitos not in {validacao.so_digitos(c) for c in base_de()}:
+            raise Recusada("esta inscrição é para quem está na base do "
+                           "sindicato")
+        if digitos in _estado(pasta)[1].get(ident, set()):
+            return False
+        _anexar(pasta, {"ato": "inscrita", "id": ident, "cpf": digitos,
+                        "quando": _agora()})
+    return True
+
+
+def sair(pasta: pathlib.Path, ident: str, cpf: str) -> bool:
+    digitos = validacao.so_digitos(cpf)
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        _a_que_existe(pasta, ident)
+        if digitos not in _estado(pasta)[1].get(ident, set()):
+            return False
+        _anexar(pasta, {"ato": "saiu", "id": ident, "cpf": digitos,
+                        "quando": _agora()})
+    return True
+
+
+def remover_pessoa(pasta: pathlib.Path, cpf: str) -> int:
+    """Tira TODAS as linhas desta pessoa. Para o apagamento a pedido. A
+    linha que não der para interpretar fica byte a byte."""
+    caminho = pasta / ARQUIVO
+    digitos = validacao.so_digitos(cpf)
+    if not caminho.is_file() or not digitos:
+        return 0
+    ficam: list[str] = []
+    saem = 0
+    for bruta in caminho.read_text(encoding="utf-8").splitlines():
+        try:
+            dela = str(json.loads(bruta).get("cpf")) == digitos
+        except (json.JSONDecodeError, AttributeError):
+            dela = False
+        if dela:
+            saem += 1
+        else:
+            ficam.append(bruta)
+    if not saem:
+        return 0
+    tmp = caminho.with_suffix(caminho.suffix + ".parcial")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
+                 deposito.MODO_ARQUIVO)
+    try:
+        os.write(fd, "".join(l + "\n" for l in ficam).encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    tmp.replace(caminho)
+    return saem

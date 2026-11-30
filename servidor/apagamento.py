@@ -37,7 +37,7 @@ from __future__ import annotations
 import contextlib
 import pathlib
 
-from . import (acervo, banco, conferencia, contas, deposito, escritorios, fichas, rol,
+from . import (acervo, banco, chamadas, conferencia, contas, deposito, escritorios, fichas, rol,
                substituidos,
                trocas, validacao)
 from . import cofre as cofres
@@ -432,6 +432,8 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
     sairam_fichas = fichas.remover_pessoa(pasta, digitos)
     # OS ENCAMINHAMENTOS a escritório: guardam o CPF dela e o que faltava.
     sairam_encaminhamentos = escritorios.remover_pessoa(pasta, digitos)
+    # AS INSCRIÇÕES com data limite: o CPF de quem entrou em cada uma.
+    sairam_inscricoes = chamadas.remover_pessoa(pasta, digitos)
     das_mensagens = _limpar_logs(raiz, digitos, email)
 
     # 5. O banco.
@@ -452,6 +454,7 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
         "rol_de_substituidos": saiu_dos_substituidos,
         "fichas_financeiras": sairam_fichas,
         "encaminhamentos": sairam_encaminhamentos,
+        "inscricoes": sairam_inscricoes,
         "logs": das_mensagens,
         "email_conhecido": bool(email),
         "vestigios": vestigios(url, ent, raiz, digitos, portao=portao,

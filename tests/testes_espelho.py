@@ -5725,6 +5725,98 @@ def teste_o_calculo_em_outro_processo_da_o_mesmo_resultado():
     print("  ok     outro processo: mesmo resultado, sem o banco na linha de comando")
 
 
+def teste_a_inscricao_de_ponta_a_ponta():
+    """30/11/2026. O sindicato abre a inscrição para uma ação, com um
+    escritório e uma data limite; o filiado alcançado vê o convite, se
+    inscreve, e passa a ser um caso daquele escritório. Quem não é
+    alcançado não vê; quem não é gestor não abre; depois do prazo ninguém
+    entra."""
+    import datetime as dt
+
+    entidade = "demo-insc-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_escritorios(ent, raiz)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "NUNCA ENTROU (CADASTRO DE EXEMPLO)", "c@exemplo.invalid")]))
+    rota = f"/api/entidade/{entidade}/chamadas"
+    g = lambda: _gestor(cliente, entidade)  # noqa: E731
+    fil = lambda cpf=A: _de(cliente, cpf, entidade)  # noqa: E731
+    daqui_a = lambda dias: (dt.date.today() + dt.timedelta(days=dias)).isoformat()  # noqa: E731
+
+    antes = cliente.get(rota, headers=g()).json()
+    checa(antes["chamadas"] == [] and any(o["referencia"] == "GIFA-2006" for o in antes["opcoes"])
+          and {e["id"] for e in antes["escritorios"]} == {"exemplo-a", "exemplo-b"},
+          f"antes de abrir: {str(antes)[:300]}")
+    checa(cliente.get("/api/minhas-acoes", headers=fil()).json().get("inscricoes") == [],
+          "o filiado vê convite sem haver inscrição aberta")
+
+    abrir = {"ato": "abrir", "referencia": "GIFA-2006", "escritorio": "exemplo-a",
+             "ate": daqui_a(20)}
+    checa(cliente.post(rota, json=abrir).status_code == 401
+          and cliente.post(rota, json=abrir, headers=fil()).status_code == 403
+          and cliente.post(rota, json=abrir, headers=_de(cliente, ADV_A, entidade)).status_code == 403,
+          "quem não é gestor abriu inscrição")
+    checa(cliente.post(rota, json={**abrir, "referencia": "NAO-EXISTE"}, headers=g()).status_code == 422
+          and cliente.post(rota, json={**abrir, "ate": daqui_a(-1)}, headers=g()).status_code == 422,
+          "abriu para o que não é do catálogo, ou com prazo vencido")
+    r = cliente.post(rota, json=abrir, headers=g())
+    checa(r.status_code == 200, f"abrir: {r.status_code} {r.text[:200]}")
+    ident = r.json()["id"]
+
+    # O FILIADO ALCANÇADO vê o convite — quem se cadastrou E quem nunca entrou.
+    for cpf in (A, C_PLAN):
+        convites = cliente.get("/api/minhas-acoes", headers=fil(cpf)).json()["inscricoes"]
+        checa(len(convites) == 1 and convites[0]["id"] == ident
+              and convites[0]["escritorio"] == "Escritório de Exemplo A (fictício)"
+              and convites[0]["ate"] == abrir["ate"] and convites[0]["aberta"] is True
+              and convites[0]["inscrito"] is False and isinstance(convites[0]["enquadra"], bool),
+              f"o convite de {cpf[-4:]}: {convites}")
+    # "VOCÊ SE ENQUADRA" só quando o veredicto é PODE; na dúvida, "pode ser".
+    da_a = cliente.get("/api/minhas-acoes", headers=fil()).json()
+    pode = any(o["referencia"] == "GIFA-2006" and o["veredicto"] == "PODE"
+               for o in da_a["oportunidades"])
+    checa(da_a["inscricoes"][0]["enquadra"] is pode,
+          "o convite afirma mais do que o veredicto da pessoa")
+
+    r = cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil())
+    checa(r.status_code == 200 and r.json() == {"inscrito": True},
+          f"inscrever: {r.status_code} {r.text[:200]}")
+    checa(cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"][0]["inscrito"] is True,
+          "depois de se inscrever, a tela não diz")
+    # VIROU CASO DO ESCRITÓRIO DA INSCRIÇÃO — e só dele.
+    casos = cliente.get(f"/api/entidade/{entidade}/escritorio/casos",
+                        headers=_de(cliente, ADV_A, entidade)).json()["casos"]
+    checa([c["cpf"] for c in casos] == [A], f"o inscrito não chegou ao escritório: {casos}")
+    checa(cliente.get(f"/api/entidade/{entidade}/escritorio/casos",
+                      headers=_de(cliente, ADV_B, entidade)).json()["casos"] == [],
+          "o inscrito apareceu para OUTRO escritório")
+    visto = cliente.get(rota, headers=g()).json()["chamadas"]
+    checa(visto[0]["inscritos"] == 1 and visto[0]["podem"] >= 2 and visto[0]["aberta"] is True,
+          f"o gestor não vê a contagem: {visto}")
+    checa(A not in str(visto) and C_PLAN not in str(visto), "a lista do gestor levou CPF")
+
+    # SAIR é do filiado: deixa de ser caso do escritório.
+    r = cliente.post("/api/inscricao", json={"chamada": ident, "sair": True}, headers=fil())
+    checa(r.status_code == 200 and r.json() == {"inscrito": False}, f"sair: {r.text[:200]}")
+    checa(cliente.get(f"/api/entidade/{entidade}/escritorio/casos",
+                      headers=_de(cliente, ADV_A, entidade)).json()["casos"] == [],
+          "saiu da inscrição e continuou sendo caso do escritório")
+
+    # ENCERRADA: ninguém mais entra, e o convite some para quem não entrou.
+    checa(cliente.post(rota, json={"ato": "prorrogar", "id": ident, "ate": daqui_a(40)},
+                       headers=g()).json()["ate"] == daqui_a(40), "prorrogar")
+    cliente.post(rota, json={"ato": "encerrar", "id": ident}, headers=g())
+    r = cliente.post("/api/inscricao", json={"chamada": ident}, headers=fil())
+    checa(r.status_code == 422, f"inscreveu em inscrição encerrada: {r.status_code}")
+    checa(cliente.get("/api/minhas-acoes", headers=fil()).json()["inscricoes"] == [],
+          "o convite de uma inscrição encerrada continua na tela de quem não entrou")
+    # Inscrição que não existe, e a de outro sindicato: iguais.
+    checa(cliente.post("/api/inscricao", json={"chamada": "0" * 16}, headers=fil()).status_code == 422,
+          "inscrição inexistente")
+    print("  ok     abrir, convidar, inscrever, virar caso do escritório, sair, encerrar")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -6076,6 +6168,7 @@ TESTES = [
     teste_a_tela_do_escritorio_busca_so_os_casos_dele,
     teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu,
     teste_o_calculo_em_outro_processo_da_o_mesmo_resultado,
+    teste_a_inscricao_de_ponta_a_ponta,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

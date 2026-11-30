@@ -648,6 +648,82 @@ def teste_o_sindicato_mantem_a_lista_de_escritorios_parceiros():
 TESTES.append(teste_o_sindicato_mantem_a_lista_de_escritorios_parceiros)
 
 
+def teste_a_inscricao_tem_prazo_e_o_filiado_escolhe():
+    """30/11/2026. Quando o tribunal muda o entendimento e o escritório vai
+    entrar com a ação, o sindicato ABRE A INSCRIÇÃO: para qual tese, com
+    qual escritório, até que dia. Quem é alcançado decide se entra — e só
+    entra até o prazo."""
+    secao("a inscrição com data limite")
+    from servidor import chamadas
+
+    pasta = pasta_nova()
+    def abrir(**mais):
+        return chamadas.abrir(pasta, **{
+            "referencia": "STJ-T1", "trilha": "ajuizar", "rotulo": "STJ, Tema 1",
+            "escritorio": "exemplo-a", "ate": "2026-12-20", "quem": "gestor",
+            "hoje": "2026-11-30", **mais})
+
+    for mudanca, por_que in (({"ate": "2026-11-29"}, "prazo no passado"),
+                             ({"ate": "20/12/2026"}, "data que não é data"),
+                             ({"escritorio": "nao-existe"}, "escritório fora do cadastro"),
+                             ({"referencia": ""}, "sem dizer para quê"),
+                             ({"ate": "2029-01-01"}, "prazo de anos")):
+        checa(_recusa_de(chamadas.Recusada, lambda: abrir(**mudanca)), f"abriu com {por_que}")
+    c = abrir()
+    checa(c.aberta_em("2026-12-20") and not c.aberta_em("2026-12-21"),
+          "o prazo vale ATÉ o dia, inclusive")
+    checa(_recusa_de(chamadas.Recusada, abrir), "duas inscrições abertas para a mesma tese")
+
+    # INSCREVER: só quem é da base, só dentro do prazo, uma vez.
+    base = lambda: {A, B}  # noqa: E731
+    checa(chamadas.inscrever(pasta, c.id, A, base_de=base, hoje="2026-12-01") is True
+          and chamadas.inscrever(pasta, c.id, A, base_de=base, hoje="2026-12-02") is False,
+          "inscrever (a segunda vez não duplica)")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.inscrever(
+        pasta, c.id, C, base_de=base, hoje="2026-12-01")), "inscreveu quem não é da base")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.inscrever(
+        pasta, c.id, B, base_de=base, hoje="2026-12-21")), "INSCREVEU DEPOIS DO PRAZO")
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.inscrever(
+        pasta, "nao-existe", B, base_de=base, hoje="2026-12-01")), "inscrição que não existe")
+    checa(chamadas.inscritos(pasta, c.id) == {A} and chamadas.de_cpf(pasta, A) == {c.id},
+          "quem está inscrito")
+    # SAIR é do filiado, a qualquer hora.
+    checa(chamadas.sair(pasta, c.id, A) is True and chamadas.inscritos(pasta, c.id) == set()
+          and chamadas.sair(pasta, c.id, A) is False, "sair")
+    chamadas.inscrever(pasta, c.id, A, base_de=base, hoje="2026-12-01")
+
+    # PRORROGAR (para a frente) e ENCERRAR.
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.prorrogar(
+        pasta, c.id, "2026-12-10", hoje="2026-12-05")), "'prorrogou' para trás")
+    chamadas.prorrogar(pasta, c.id, "2026-12-30", hoje="2026-12-05")
+    checa(chamadas.inscrever(pasta, c.id, B, base_de=base, hoje="2026-12-25") is True,
+          "o prazo prorrogado não valeu")
+    chamadas.encerrar(pasta, c.id)
+    checa(_recusa_de(chamadas.Recusada, lambda: chamadas.inscrever(
+        pasta, c.id, B, base_de=base, hoje="2026-12-26")), "inscreveu em inscrição encerrada")
+    (so,) = chamadas.todas(pasta)
+    checa(so.encerrada and so.ate == "2026-12-30" and chamadas.inscritos(pasta, so.id) == {A, B},
+          f"depois de encerrar: {so}")
+    # Encerrada, pode abrir OUTRA para a mesma tese.
+    checa(abrir(hoje="2026-12-27", ate="2027-01-20").id != c.id, "nova inscrição depois de encerrar")
+    # O APAGAMENTO leva a pessoa daqui.
+    checa(chamadas.remover_pessoa(pasta, A) == 3 and A not in chamadas.inscritos(pasta, c.id)
+          and A.encode() not in (pasta / chamadas.ARQUIVO).read_bytes(),
+          "a pessoa apagada continua no arquivo das inscrições")
+    print("  ok     abrir com prazo, inscrever até o dia, sair, prorrogar, encerrar")
+
+
+def _recusa_de(tipo, fazer) -> bool:
+    try:
+        fazer()
+    except tipo:
+        return True
+    return False
+
+
+TESTES.append(teste_a_inscricao_tem_prazo_e_o_filiado_escolhe)
+
+
 def main() -> int:
     print("=" * 70)
     print("ESCRITÓRIOS — o encaminhamento do filiado, e o retorno")

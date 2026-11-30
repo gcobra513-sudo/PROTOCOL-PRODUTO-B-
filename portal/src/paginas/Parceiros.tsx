@@ -89,6 +89,8 @@ export function Parceiros({ entidade, token }: { entidade: string; token: string
       {aviso ? <Aviso tom="bom">{aviso}</Aviso> : null}
       {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
 
+      <Inscricoes key={versao} entidade={entidade} token={token} />
+
       {incluindo ? (
         <NovoEscritorio
           acoes={livres("")}
@@ -219,6 +221,140 @@ export function Parceiros({ entidade, token }: { entidade: string; token: string
         </section>
       ))}
     </div>
+  );
+}
+
+/** AS INSCRIÇÕES COM DATA LIMITE. O sindicato abre: para qual tese ou ação,
+ *  com qual escritório, até que dia. Quem é alcançado vê o convite na tela
+ *  dele. O prazo só anda para a frente; para acabar antes, encerra-se. */
+function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
+  const [visao, setVisao] = useState<api.VisaoDasInscricoes | null>(null);
+  const [versao, setVersao] = useState(0);
+  const [abrindo, setAbrindo] = useState(false);
+  const [referencia, setReferencia] = useState("");
+  const [escritorio, setEscritorio] = useState("");
+  const [ate, setAte] = useState("");
+  const [novoPrazo, setNovoPrazo] = useState<Record<string, string>>({});
+  const [encerrando, setEncerrando] = useState("");
+  const [indo, setIndo] = useState(false);
+  const [erro, setErro] = useState("");
+
+  useEffect(() => {
+    void api.verInscricoes(entidade, token).then(setVisao).catch(() => setVisao(null));
+  }, [entidade, token, versao]);
+
+  async function fazer(corpo: Record<string, unknown>) {
+    setErro("");
+    setIndo(true);
+    try {
+      await api.manterInscricoes(entidade, token, corpo);
+      setAbrindo(false);
+      setEncerrando("");
+      setReferencia(""); setEscritorio(""); setAte("");
+      setVersao((v) => v + 1);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível gravar");
+    } finally {
+      setIndo(false);
+    }
+  }
+
+  if (!visao) return null;
+  const semEscritorio = visao.escritorios.length === 0;
+  const escolha = "h-12 w-full rounded-lg border border-borda bg-carta px-3 text-[16px] text-tinta";
+
+  return (
+    <section className="rounded-xl bg-carta p-5 shadow-cartao sm:p-6" aria-label="Inscrições">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-tinta">Inscrições com data limite</h2>
+          <p className="mt-1 text-[15px] text-tinta/70">
+            Quando um escritório vai entrar com uma ação, abra a inscrição: os filiados alcançados
+            veem o convite e têm até a data para se inscrever e mandar os documentos.
+          </p>
+        </div>
+        {!abrindo ? (
+          <Botao tipo="principal" disabled={semEscritorio} onClick={() => setAbrindo(true)}>
+            Abrir inscrição
+          </Botao>
+        ) : null}
+      </div>
+      {semEscritorio ? (
+        <p className="mt-3 text-[15px] text-tinta/70">Inclua um escritório parceiro antes de abrir uma inscrição.</p>
+      ) : null}
+
+      {abrindo ? (
+        <div className="mt-4 space-y-4 rounded-lg border border-borda p-4">
+          <label className="block">
+            <span className="mb-1 block text-[15px] font-medium text-tinta">Para qual tese ou ação</span>
+            <select className={escolha} value={referencia} onChange={(e) => setReferencia(e.target.value)}>
+              <option value="">Escolha…</option>
+              {visao.opcoes.map((o) => (
+                <option key={o.referencia} value={o.referencia}>{o.rotulo}</option>
+              ))}
+            </select>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-[15px] font-medium text-tinta">Escritório que vai entrar com a ação</span>
+              <select className={escolha} value={escritorio} onChange={(e) => setEscritorio(e.target.value)}>
+                <option value="">Escolha…</option>
+                {visao.escritorios.map((e) => <option key={e.id} value={e.id}>{e.nome}</option>)}
+              </select>
+            </label>
+            <Campo rotulo="Inscrições até (inclusive)" type="date" valor={ate} onChange={setAte} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Botao tipo="principal" disabled={!referencia || !escritorio || !ate || indo}
+                   onClick={() => void fazer({ ato: "abrir", referencia, escritorio, ate })}>
+              {indo ? "Abrindo..." : "Abrir inscrição"}
+            </Botao>
+            <Botao tipo="secundario" onClick={() => setAbrindo(false)}>Cancelar</Botao>
+          </div>
+        </div>
+      ) : null}
+      {erro ? <div className="mt-3"><Aviso tom="alerta">{erro}</Aviso></div> : null}
+
+      <ul className="mt-4 space-y-3">
+        {visao.chamadas.map((c) => (
+          <li key={c.id} className="rounded-lg border border-borda p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <p className="font-semibold text-tinta">{c.rotulo}</p>
+              <p className={"text-[15px] font-medium " + (c.aberta ? "text-acento" : "text-tinta/60")}>
+                {c.aberta ? `Aberta até ${api.diaDito(c.ate)}` : `Encerrada (prazo: ${api.diaDito(c.ate)})`}
+              </p>
+            </div>
+            <p className="mt-1 text-[15px] text-tinta/80">
+              Com {c.escritorio.nome} · <strong>{c.inscritos}</strong> {c.inscritos === 1 ? "inscrito" : "inscritos"} de{" "}
+              {c.podem} que a base alcança
+            </p>
+            {c.aberta ? (
+              <div className="mt-3 flex flex-wrap items-end gap-2">
+                <Campo rotulo="Prorrogar até" type="date" valor={novoPrazo[c.id] ?? ""}
+                       onChange={(v) => setNovoPrazo((a) => ({ ...a, [c.id]: v }))} />
+                <Botao tipo="secundario" tamanho="pequeno" disabled={!novoPrazo[c.id] || indo}
+                       onClick={() => void fazer({ ato: "prorrogar", id: c.id, ate: novoPrazo[c.id] })}>
+                  Prorrogar
+                </Botao>
+                {encerrando === c.id ? (
+                  <>
+                    <Botao tipo="principal" tamanho="pequeno" disabled={indo}
+                           onClick={() => void fazer({ ato: "encerrar", id: c.id })}>
+                      Sim, encerrar agora
+                    </Botao>
+                    <Botao tipo="secundario" tamanho="pequeno" onClick={() => setEncerrando("")}>Cancelar</Botao>
+                  </>
+                ) : (
+                  <Botao tipo="secundario" tamanho="pequeno" onClick={() => setEncerrando(c.id)}>
+                    Encerrar
+                  </Botao>
+                )}
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

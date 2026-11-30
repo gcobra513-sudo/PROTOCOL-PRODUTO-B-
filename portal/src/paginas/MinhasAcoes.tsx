@@ -23,7 +23,7 @@
  */
 import { useEffect, useState } from "react";
 
-import { Aviso, Cartao } from "../componentes/ui";
+import { Aviso, Botao, Cartao } from "../componentes/ui";
 import { sessaoMorreu } from "../lib/sessao";
 import { Entrada } from "./Entrada";
 import { ComQuemEsta } from "../componentes/ComQuemEsta";
@@ -247,6 +247,92 @@ function Trilha({
   );
 }
 
+/** O CONVITE: o sindicato abriu inscrição, com um escritório e um prazo.
+ *
+ * DIZ "VOCÊ SE ENQUADRA" SÓ QUANDO O SERVIDOR DIZ (`enquadra`). Na dúvida é
+ * "pode ser o seu caso" — um prazo correndo não transforma dúvida em
+ * promessa. E diz, ANTES do botão, o que se inscrever autoriza: o escritório
+ * passa a ver os documentos e o contato da pessoa. */
+function Convites({
+  convites,
+  token,
+  onMudou,
+}: {
+  convites: api.Convite[];
+  token: string;
+  onMudou: () => void;
+}) {
+  const [indo, setIndo] = useState("");
+  const [erro, setErro] = useState("");
+  if (!convites.length) return null;
+
+  async function fazer(id: string, sair: boolean) {
+    setErro("");
+    setIndo(id);
+    try {
+      await api.inscrever(token, id, sair);
+      onMudou();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível registrar");
+    } finally {
+      setIndo("");
+    }
+  }
+
+  return (
+    <>
+      {convites.map((c) => (
+        <section key={c.id} className="rounded-xl border-2 border-acento/40 bg-carta p-5 shadow-cartao sm:p-7">
+          <p className="text-[14px] font-semibold uppercase tracking-wide text-acento">
+            {c.inscrito ? "Você está inscrito" : c.aberta ? `Inscrição aberta até ${api.diaDito(c.ate)}` : "Inscrição encerrada"}
+          </p>
+          <h2 className="mt-1 text-xl font-semibold text-tinta">{c.rotulo}</h2>
+          <p className="mt-2 text-[17px] leading-relaxed text-tinta">
+            {c.enquadra ? "Pelo que temos, você se enquadra. " : "Pode ser o seu caso. "}
+            O escritório <strong>{c.escritorio}</strong> vai{" "}
+            {c.trilha === "executar" ? "pedir a execução" : "entrar com a ação"}
+            {c.aberta ? (
+              <> e recebe inscrições até <strong>{api.diaDito(c.ate)}</strong>.</>
+            ) : (
+              <>. As inscrições encerraram em {api.diaDito(c.ate)}.</>
+            )}
+          </p>
+          {c.falta.length ? (
+            <div className="mt-3">
+              <p className="text-[16px] font-medium text-tinta">
+                {c.inscrito ? "Para completar, envie até o prazo:" : "Você vai precisar enviar:"}
+              </p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-[16px] text-tinta/85">
+                {c.falta.map((f) => <li key={f}>{f}</li>)}
+              </ul>
+            </div>
+          ) : null}
+          {c.inscrito ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <Aviso tom="bom">Inscrição feita. O escritório já vê os seus documentos e o seu contato.</Aviso>
+              <button type="button" disabled={indo === c.id} onClick={() => void fazer(c.id, true)}
+                      className="min-h-[44px] text-[15px] font-medium text-tinta/70 underline">
+                Sair desta inscrição
+              </button>
+            </div>
+          ) : c.aberta ? (
+            <div className="mt-4 space-y-2">
+              <Botao tipo="principal" disabled={indo === c.id} onClick={() => void fazer(c.id, false)}>
+                {indo === c.id ? "Inscrevendo…" : "Quero participar"}
+              </Botao>
+              <p className="text-[14px] text-tinta/70">
+                Ao se inscrever, o escritório {c.escritorio} passa a ver os seus documentos e o seu
+                contato. Você pode sair quando quiser. Isto não é garantia de resultado.
+              </p>
+            </div>
+          ) : null}
+        </section>
+      ))}
+      {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
+    </>
+  );
+}
+
 export function MinhasAcoes({
   entidade,
   token,
@@ -262,6 +348,7 @@ export function MinhasAcoes({
 }) {
   const [dados, setDados] = useState<api.MinhasAcoes | null>(null);
   const [erro, setErro] = useState("");
+  const [versao, setVersao] = useState(0);
 
   useEffect(() => {
     if (!token) return;
@@ -272,7 +359,7 @@ export function MinhasAcoes({
         if (sessaoMorreu(e)) onSessaoMorta();
         else setErro(e instanceof Error ? e.message : "não foi possível consultar");
       });
-  }, [token]);
+  }, [token, versao]);
 
   if (!token) {
     return (
@@ -306,6 +393,10 @@ export function MinhasAcoes({
 
   return (
     <div className="space-y-6">
+      {/* O CONVITE VEM PRIMEIRO: tem prazo, e é a única coisa desta tela
+          que pede uma decisão da pessoa. */}
+      <Convites convites={dados.inscricoes ?? []} token={token}
+                onMudou={() => setVersao((v) => v + 1)} />
       <Cartao
         titulo={dados.filiado ? `Olá, ${dados.filiado}` : "Minhas ações"}
         explicacao={resumo(dados.acoes, doFiliado)}
