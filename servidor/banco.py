@@ -603,7 +603,7 @@ def projetar_acervo(url: str, entidade: str, pessoas) -> int:
     return len(consolidado)
 
 
-def base(url: str, entidade: str) -> list[dict]:
+def base(url: str, entidade: str, cpfs=None) -> list[dict]:
     """TODA a base da entidade — a planilha do sindicato mais os cadastros.
 
     É o que o motor passa a responder. `cadastros()` continua existindo e
@@ -615,14 +615,25 @@ def base(url: str, entidade: str) -> list[dict]:
     gestor precisa dos dois.
     """
     linhas, fontes, arquivos = {}, {}, {}
+    # `cpfs` É PARA QUEM QUER POUCA GENTE (a tela do escritório, com os
+    # casos dele): os MESMOS registros da busca inteira, só os daqueles
+    # CPFs. Buscar 40 mil pessoas para mostrar doze custava 400 MB.
+    so, argumentos = "", ()
+    if cpfs is not None:
+        cpfs = sorted({_digitos(c) for c in cpfs})
+        if not cpfs:
+            return []
+        so, argumentos = " WHERE cpf = ANY(%s)", (cpfs,)
     with sessao(url, entidade) as cur:
         cur.execute(
             "SELECT DISTINCT ON (cpf, campo, fonte) cpf, campo, fonte, valor "
-            "FROM pessoa_afirmacao "
-            "ORDER BY cpf, campo, fonte, afirmado_em DESC, id DESC"
+            "FROM pessoa_afirmacao" + so + " "
+            "ORDER BY cpf, campo, fonte, afirmado_em DESC, id DESC",
+            argumentos,
         )
         _consolidar(cur.fetchall(), linhas, fontes)
-        cur.execute("SELECT cpf, tipo, sha256 FROM documento")
+        cur.execute("SELECT cpf, tipo, sha256 FROM documento" + so,
+                    argumentos)
         for cpf, tipo, soma in cur.fetchall():
             arquivos.setdefault(cpf, {})[tipo] = soma
 
