@@ -5569,6 +5569,47 @@ def teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo():
     print("  ok     o painel diz a hora; quem grava vê o número novo")
 
 
+def teste_a_tela_do_escritorio_busca_so_os_casos_dele():
+    """TESTE DE CARGA DE 29/11/2026: para mostrar os casos de UM escritório,
+    o servidor buscava a base inteira do sindicato — 40 mil pessoas, perto
+    de 400 MB — a cada abertura da tela. Busca só quem lhe foi encaminhado."""
+    from servidor import banco
+
+    entidade = "demo-escr-so"
+    cliente, ent, raiz = _servidor(entidade)
+    _cadastrar_escritorios(ent, raiz)
+    _cadastrar_com_titulo(cliente, A, entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "OUTRA PESSOA (CADASTRO DE EXEMPLO)", "c@exemplo.invalid")]))
+    cliente.post(f"/api/entidade/{entidade}/encaminhamentos",
+                 json={"acao": "GIFA-2006", "escritorio": "exemplo-a"},
+                 headers=_gestor(cliente, entidade))
+
+    so_dela = banco.base(URL, entidade, cpfs=[A])
+    toda = banco.base(URL, entidade)
+    checa([r["linha"]["cpf"] for r in so_dela] == [A]
+          and so_dela == [r for r in toda if r["linha"]["cpf"] == A]
+          and len(toda) >= 2 and banco.base(URL, entidade, cpfs=[]) == [],
+          f"a busca por CPF não devolve o mesmo registro da busca inteira")
+
+    pedidas = []
+    original = banco.base
+    banco.base = lambda url, apelido, cpfs=None: (
+        pedidas.append(cpfs), original(url, apelido, cpfs=cpfs))[1]
+    try:
+        r = cliente.get(f"/api/entidade/{entidade}/escritorio/casos",
+                        headers=_de(cliente, ADV_A, entidade))
+    finally:
+        banco.base = original
+    checa(r.status_code == 200 and len(r.json()["casos"]) == 1
+          and r.json()["casos"][0]["cpf"] == A
+          and r.json()["casos"][0]["nome"] != "(sem nome)",
+          f"os casos do escritório: {r.status_code} {r.text[:200]}")
+    checa(pedidas and all(p is not None and set(p) == {A} for p in pedidas),
+          f"a tela do escritório buscou a base inteira: {pedidas}")
+    print("  ok     a tela do escritório busca só quem lhe foi encaminhado")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -5917,6 +5958,7 @@ TESTES = [
     teste_o_escritorio_nao_enche_a_caixa_do_filiado,
     teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal,
     teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo,
+    teste_a_tela_do_escritorio_busca_so_os_casos_dele,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

@@ -3333,8 +3333,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         casos = escritorios.casos_de(pasta, dele.id)
         linhas: dict[str, dict] = {}
         if casos:
-            with um_pesado:
-                registros, _ = _base_e_lidos(ent)
+            # SÓ OS CASOS DELE, e não a base inteira do sindicato.
+            registros = (banco.base(cfg.banco_url, ent.apelido,
+                                    cpfs=[c.cpf for c in casos])
+                         if cfg.tem_banco else deposito.ler_diario(pasta))
             linhas = {cpf: envio["linha"] for cpf, envio in
                       panorama.ultimo_envio_por_cpf(registros).items()}
         rotulos = _rotulos_das_acoes(ent)

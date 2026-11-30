@@ -616,8 +616,10 @@ def teste_reavaliar_e_tarefa_do_agendador():
     checa(list(agenda.TAREFAS)
           # `tribunais` (29/11/2026) vem ANTES de `teses`: o aviso da manhã
           # precisa da leitura do dia.
+          # `copia` (30/11/2026) por último: a cópia de segurança dos
+          # documentos não pode atrasar nada que é de gente.
           == ["coletar", "avisar", "reavaliar", "pedidos", "parados",
-              "tribunais", "teses"],
+              "tribunais", "teses", "copia"],
           f"a ordem ou o conjunto está diferente: {agenda.TAREFAS}")
 
     cfg = config.carregar({

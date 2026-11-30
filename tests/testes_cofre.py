@@ -357,6 +357,79 @@ def t_a_gravacao_que_cai_no_meio_nao_deixa_envio_pela_metade():
 TESTES.append(t_a_gravacao_que_cai_no_meio_nao_deixa_envio_pela_metade)
 
 
+def t_a_copia_dos_documentos_nunca_apaga_sozinha():
+    """30/11/2026. O plano pago do banco copia o BANCO; os PDFs não entram.
+    Um segundo depósito recebe, todo dia, o que ainda não tem — e NUNCA
+    apaga por conta própria: um erro que esvazie o depósito principal não
+    pode esvaziar a cópia junto. Só sai da cópia quem pediu para ser
+    apagado."""
+    import boto3
+    from moto import mock_aws
+
+    with mock_aws():
+        cliente = boto3.client("s3", region_name="sa-east-1")
+        for balde in ("principal", "copia"):
+            cliente.create_bucket(Bucket=balde, CreateBucketConfiguration={
+                "LocationConstraint": "sa-east-1"})
+        principal, copia = cofre.NoS3(cliente, "principal"), cofre.NoS3(cliente, "copia")
+        outro = ent("sind-c")
+        principal.trocar(SIND, A, "p1", {"sentenca.pdf": b"um", "rg.pdf": b"rg"})
+        principal.acrescentar(SIND, A, "sentenca-s1.pdf", b"do sindicato")
+        principal.guardar_a_espera(SIND, B, {"rg.pdf": b"espera"})
+        principal.trocar(outro, A, "p9", {"rg.pdf": b"de outro sindicato"})
+
+        feito = cofre.espelhar(principal, copia, SIND)
+        checa(feito == {"copiados": 4, "ja_estavam": 0},
+              f"primeira cópia: {feito}")
+        checa(copia.ler(SIND, A, "sentenca.pdf") == b"um"
+              and copia.a_espera(SIND, B) == {"rg.pdf": b"espera"}
+              and copia.contar(outro, A) == {},
+              "a cópia não tem o que devia, ou levou o de outro sindicato")
+        checa(cofre.espelhar(principal, copia, SIND) == {"copiados": 0, "ja_estavam": 4},
+              "copiou de novo o que já estava")
+        # Reenvio: o antigo vai para o histórico NOS DOIS, o novo é copiado.
+        principal.trocar(SIND, A, "p2", {"sentenca.pdf": b"dois, maior"})
+        feito = cofre.espelhar(principal, copia, SIND)
+        checa(copia.ler(SIND, A, "sentenca.pdf") == b"dois, maior" and feito["copiados"] >= 1,
+              f"o reenvio não chegou à cópia: {feito}")
+        # O PRINCIPAL É ESVAZIADO POR ENGANO: a cópia fica.
+        antes = copia.contar(SIND, A)
+        principal.esvaziar(SIND)
+        cofre.espelhar(principal, copia, SIND)
+        checa(copia.contar(SIND, A) == antes and copia.ler(SIND, A, "sentenca.pdf") == b"dois, maior",
+              "A CÓPIA FOI ESVAZIADA JUNTO COM O PRINCIPAL")
+        # Só o apagamento a pedido tira da cópia — e só daquela pessoa.
+        checa(copia.apagar(SIND, A, []) > 0 and copia.contar(SIND, A) == {}
+              and copia.a_espera(SIND, B) == {"rg.pdf": b"espera"},
+              "o apagamento na cópia")
+
+    # A cópia é configurada como o depósito: tudo ou nada, no Brasil, cifrada.
+    boa = {"PROTOCOL_COPIA_ENDERECO": "https://copia.exemplo.invalid/s3",
+           "PROTOCOL_COPIA_REGIAO": "sa-east-1", "PROTOCOL_COPIA_BALDE": "copia",
+           "PROTOCOL_COPIA_CHAVE_ID": "id", "PROTOCOL_COPIA_SEGREDO": "segredo"}
+    checa(cofre.ajuste_da_copia({}) is None and cofre.ajuste_da_copia(boa).balde == "copia",
+          "o ajuste da cópia")
+    for mudanca in ({"PROTOCOL_COPIA_REGIAO": "us-east-1"},
+                    {"PROTOCOL_COPIA_ENDERECO": "http://copia.exemplo.invalid"},
+                    {"PROTOCOL_COPIA_SEGREDO": ""}):
+        try:
+            cofre.ajuste_da_copia({**boa, **mudanca})
+            checa(False, f"aceitou a cópia com {mudanca}")
+        except cofre.AjusteRecusado:
+            pass
+    # A CÓPIA NO MESMO LUGAR do principal não é cópia.
+    try:
+        cofre.conferir_que_sao_dois(
+            cofre.ajuste_do_ambiente({k.replace("COPIA", "COFRE"): v for k, v in boa.items()}),
+            cofre.ajuste_da_copia(boa))
+        checa(False, "aceitou a cópia no mesmo depósito do principal")
+    except cofre.AjusteRecusado:
+        pass
+
+
+TESTES.append(t_a_copia_dos_documentos_nunca_apaga_sozinha)
+
+
 def t_prefixo_de_cpf_nao_alcanca_o_vizinho():
     """No S3 o "diretório" é só um prefixo de texto. Sem a barra no fim,
     apagar `sind-a/0000091006` levaria junto `sind-a/00000910066`…"""

@@ -420,6 +420,21 @@ class NoS3:
                     pass        # o que sobrar, o verificador acusa
             raise
 
+    def _tamanhos(self, prefixo: str) -> dict[str, int]:
+        """chave -> tamanho, de tudo sob o prefixo. Para a cópia."""
+        assert prefixo.endswith("/"), "listagem sem barra alcança o vizinho"
+        achado: dict[str, int] = {}
+        continua = None
+        while True:
+            extra = {"ContinuationToken": continua} if continua else {}
+            pagina = self._s3.list_objects_v2(
+                Bucket=self._balde, Prefix=prefixo, **extra)
+            for o in pagina.get("Contents", []):
+                achado[o["Key"]] = int(o["Size"])
+            if not pagina.get("IsTruncated"):
+                return achado
+            continua = pagina.get("NextContinuationToken")
+
     def nomes(self, ent: Entidade, cpf: str) -> list[str]:
         _conferir(ent, cpf)
         prefixo = self._atual(ent, cpf)
@@ -575,6 +590,19 @@ class Ajuste:
     segredo: str = field(repr=False)
 
 
+#: A CÓPIA DE SEGURANÇA dos documentos: um SEGUNDO depósito, com as mesmas
+#: exigências do primeiro. As cinco: PROTOCOL_COPIA_ENDERECO,
+#: PROTOCOL_COPIA_REGIAO, PROTOCOL_COPIA_BALDE, PROTOCOL_COPIA_CHAVE_ID e
+#: PROTOCOL_COPIA_SEGREDO.
+_VARIAVEIS_DA_COPIA = {
+    "endereco": "PROTOCOL_COPIA_ENDERECO",
+    "regiao": "PROTOCOL_COPIA_REGIAO",
+    "balde": "PROTOCOL_COPIA_BALDE",
+    "chave_id": "PROTOCOL_COPIA_CHAVE_ID",
+    "segredo": "PROTOCOL_COPIA_SEGREDO",
+}
+
+
 def ajuste_do_ambiente(amb) -> Ajuste | None:
     """O depósito na nuvem, se configurado. `None` é "use o disco".
 
@@ -582,27 +610,89 @@ def ajuste_do_ambiente(amb) -> Ajuste | None:
     servidor que o operador acha que grava na nuvem e grava no disco — que,
     numa hospedagem sem disco permanente, some no reinício. Não sobe.
     """
-    valores = {k: (amb.get(v) or "").strip() for k, v in _VARIAVEIS.items()}
+    return _ajuste(amb, _VARIAVEIS, "depósito de documentos")
+
+
+def ajuste_da_copia(amb) -> Ajuste | None:
+    """O depósito da CÓPIA, se configurado. `None` é "não há cópia"."""
+    return _ajuste(amb, _VARIAVEIS_DA_COPIA, "cópia dos documentos")
+
+
+def conferir_que_sao_dois(principal: Ajuste | None,
+                          copia: Ajuste | None) -> None:
+    """A cópia no mesmo depósito do principal não é cópia: o erro, ou o
+    acidente, que leva um leva o outro."""
+    if (principal is not None and copia is not None
+            and (principal.endereco.rstrip("/"), principal.balde)
+            == (copia.endereco.rstrip("/"), copia.balde)):
+        raise AjusteRecusado(
+            "a cópia dos documentos aponta para o MESMO depósito do "
+            "principal — isso não é uma cópia")
+
+
+def _ajuste(amb, variaveis: dict, o_que: str) -> Ajuste | None:
+    valores = {k: (amb.get(v) or "").strip() for k, v in variaveis.items()}
     if not any(valores.values()):
         return None
-    faltam = [_VARIAVEIS[k] for k, v in valores.items() if not v]
+    faltam = [variaveis[k] for k, v in valores.items() if not v]
     if faltam:
         raise AjusteRecusado(
-            "depósito de documentos configurado pela metade — falta "
+            f"{o_que} configurado pela metade — falta "
             + ", ".join(sorted(faltam)))
     if not valores["endereco"].startswith("https://"):
         raise AjusteRecusado(
-            f"{_VARIAVEIS['endereco']} precisa começar com https:// — "
+            f"{variaveis['endereco']} precisa começar com https:// — "
             "documento de filiado não trafega sem cifra")
     if valores["regiao"] not in REGIOES_NO_BRASIL:
         raise AjusteRecusado(
-            f"{_VARIAVEIS['regiao']}={valores['regiao']!r} não é uma região "
+            f"{variaveis['regiao']}={valores['regiao']!r} não é uma região "
             "no Brasil — dado de filiado não sai do país. Aceitas: "
             + ", ".join(sorted(REGIOES_NO_BRASIL)))
     return Ajuste(**valores)
 
 
+def copia(raiz: pathlib.Path, amb=None):
+    """O depósito da cópia de segurança, pelo ambiente — ou `None`."""
+    amb = os.environ if amb is None else amb
+    ajuste = ajuste_da_copia(amb)
+    if ajuste is None:
+        return None
+    conferir_que_sao_dois(ajuste_do_ambiente(amb), ajuste)
+    if ajuste not in _clientes_da_copia:
+        _clientes_da_copia.clear()
+        _clientes_da_copia[ajuste] = abrir(raiz, ajuste)
+    return _clientes_da_copia[ajuste]
+
+
+def espelhar(origem, destino, ent: Entidade) -> dict[str, int]:
+    """Leva para a cópia o que ela ainda não tem DESTE sindicato.
+
+    NUNCA APAGA NA CÓPIA. Se o principal for esvaziado por engano, por um
+    defeito ou por alguém, a cópia é o que sobra — e uma cópia que seguisse
+    o principal em tudo sumiria junto. Quem tira da cópia é o apagamento a
+    pedido, pessoa por pessoa (`apagamento.apagar`).
+
+    "Já tem" é mesmo caminho E mesmo tamanho: o reenvio regrava
+    `atual/sentenca.pdf`, e o que estava lá já foi para o histórico (que
+    também é copiado), então regravar por cima na cópia não perde nada.
+    """
+    _conferir(ent, "00000000000")
+    prefixo = f"{ent.apelido}/"
+    la = destino._tamanhos(prefixo)
+    copiados = ja = 0
+    for chave, tamanho in sorted(origem._tamanhos(prefixo).items()):
+        if la.get(chave) == tamanho:
+            ja += 1
+            continue
+        corpo = origem._s3.get_object(
+            Bucket=origem._balde, Key=chave)["Body"].read()
+        destino._gravar(chave, corpo)
+        copiados += 1
+    return {"copiados": copiados, "ja_estavam": ja}
+
+
 _clientes: dict = {}
+_clientes_da_copia: dict = {}
 
 
 def padrao(raiz: pathlib.Path, amb=None):
