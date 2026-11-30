@@ -5610,6 +5610,59 @@ def teste_a_tela_do_escritorio_busca_so_os_casos_dele():
     print("  ok     a tela do escritório busca só quem lhe foi encaminhado")
 
 
+def teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu():
+    """30/11/2026. O documento digitalizado continua indo para a leitura do
+    gestor — mas os campos chegam SUGERIDOS, com o trecho, e ele confere em
+    vez de digitar. A sugestão não grava nada: quem registra é ele."""
+    import json
+
+    from servidor import banco, ocr
+
+    import testes_documentos as td
+
+    entidade = "demo-ocr-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "COM PAPEL (CADASTRO DE EXEMPLO)", "c@exemplo.invalid")]))
+    r = cliente.post("/api/cadastro", data={
+        "token": _token(cliente, C_PLAN, entidade),
+        "linha": json.dumps(linha(C_PLAN, tem_processo="sim"))},
+        files=[("arquivos", ("contribuicao-1.pdf", _pdf(CONTRIB), "application/pdf")),
+               ("arquivos", ("certidao_transito.pdf",
+                             td.pdf_digitalizado(td.CERTIDAO), "application/pdf"))])
+    checa(r.status_code == 200 and r.json()["aguardando_leitura"] == ["certidao_transito.pdf"],
+          f"o digitalizado não foi para a leitura: {r.status_code} {r.text[:200]}")
+    g = _gestor(cliente, entidade)
+    fila = cliente.get(f"/api/entidade/{entidade}/conferencia", headers=g).json()["pendentes"]
+    doc = [d for d in fila if d["tipo"] == "certidao_transito"][0]["id"]
+    rota = f"/api/entidade/{entidade}/conferencia/{doc}/sugestao"
+    checa(cliente.get(rota).status_code == 401
+          and cliente.get(rota, headers=_de(cliente, C_PLAN, entidade)).status_code == 403,
+          "a sugestão saiu para quem não é gestor")
+    checa(cliente.get(rota.replace(doc, "0" * 64 + "." + "0" * 16), headers=g).status_code == 404,
+          "sugestão de documento que não está na fila")
+    r = cliente.get(rota, headers=g)
+    checa(r.status_code == 200, f"{r.status_code} {r.text[:200]}")
+    if not ocr.disponivel():
+        checa(r.json() == {"disponivel": False, "leu": False, "campos": {}, "divergentes": []},
+              f"sem a ferramenta, a resposta: {r.json()}")
+        print("  PULADO (em parte): tesseract não está instalado; conferido só o 'não disponível'")
+        return
+    s = r.json()
+    checa(s["leu"] is True
+          and s["campos"]["transito_em_julgado"]["valor"] == "2019-08-22"
+          and "22/08/2019" in s["campos"]["transito_em_julgado"]["trecho"],
+          f"a sugestão: {s}")
+    # NADA FOI GRAVADO: o documento continua na fila, sem achado.
+    fila = cliente.get(f"/api/entidade/{entidade}/conferencia", headers=g).json()["pendentes"]
+    checa(any(d["id"] == doc for d in fila), "pedir a sugestão tirou o documento da fila")
+    with banco.sessao(URL, entidade) as cur:
+        cur.execute("SELECT count(*) FROM achado WHERE cpf = %s AND tipo = 'transito_em_julgado'",
+                    (C_PLAN,))
+        checa(cur.fetchone()[0] == 0, "A SUGESTÃO VIROU FATO SEM NINGUÉM CONFERIR")
+    print("  ok     o gestor recebe os campos sugeridos, e nada é gravado sem ele")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -5959,6 +6012,7 @@ TESTES = [
     teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal,
     teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo,
     teste_a_tela_do_escritorio_busca_so_os_casos_dele,
+    teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

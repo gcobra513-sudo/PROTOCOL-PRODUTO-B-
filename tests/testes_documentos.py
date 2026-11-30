@@ -335,6 +335,73 @@ def teste_pdf_feito_para_travar_nao_trava_o_servidor():
 TESTES.append(teste_pdf_feito_para_travar_nao_trava_o_servidor)
 
 
+def pdf_digitalizado(linhas: list[str]) -> bytes:
+    """Um PDF como o que sai de um scanner ou da foto do celular: a página
+    é uma IMAGEM do texto, sem camada de texto nenhuma."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    fonte = ImageFont.truetype(
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 34)
+    pagina = Image.new("L", (1654, 2339), 255)          # A4 a 200 pontos
+    desenho = ImageDraw.Draw(pagina)
+    for i, linha in enumerate(linhas):
+        desenho.text((120, 140 + i * 58), linha, font=fonte, fill=0)
+    saida = io.BytesIO()
+    pagina.convert("RGB").save(saida, "PDF", resolution=200)
+    return saida.getvalue()
+
+
+def teste_a_maquina_le_o_documento_digitalizado_para_SUGERIR():
+    """30/11/2026. Scanner e foto são o caso comum de quem tem papel, e até
+    aqui iam inteiros para a leitura de uma pessoa, que digitava tudo. A
+    máquina passa a ler a imagem e SUGERIR os campos, com o trecho — e quem
+    confirma continua sendo gente: letra lida de imagem erra, e data errada
+    não tem dígito verificador que a denuncie."""
+    secao("documento digitalizado")
+    import time
+
+    from servidor import ocr, validacao
+
+    if not ocr.disponivel():
+        print("  PULADO: tesseract/pdftoppm não estão instalados neste ambiente")
+        return
+    digitalizado = pdf_digitalizado(CERTIDAO)
+    checa(validacao.examinar_pdf(digitalizado)[:2] == (True, False),
+          "o exemplo digitalizado tem camada de texto — não testa nada")
+    lido = ocr.ler(digitalizado)
+    checa(lido.texto is not None and "22/08/2019" in lido.texto
+          and "0010391-24.2006.4.01.3400" in lido.texto,
+          f"a leitura da imagem: {lido}")
+    checa(lido.paginas == 1, f"páginas lidas: {lido.paginas}")
+
+    # AS SUGESTÕES, pelo tipo do documento.
+    s = ocr.sugerir("certidao_transito", lido.texto)
+    checa(s.get("transito_em_julgado", {}).get("valor") == "2019-08-22"
+          and "22/08/2019" in s["transito_em_julgado"]["trecho"],
+          f"a sugestão da certidão: {s}")
+    s = ocr.sugerir("sentenca", ocr.ler(pdf_digitalizado(SENTENCA)).texto)
+    checa(s.get("numero_processo", {}).get("valor") == "00103912420064013400"
+          and s.get("dispositivo", {}).get("valor"),
+          f"a sugestão da sentença: {s}")
+    # DOIS VALORES DIFERENTES para o mesmo campo: não se escolhe um.
+    duas = ocr.sugerir("certidao_transito",
+                       "transitou em julgado em 22/08/2019. "
+                       "transitou em julgado em 23/08/2019.")
+    checa("transito_em_julgado" not in duas and duas.get("_divergentes") == ["transito_em_julgado"],
+          f"com dois valores, sugeriu um: {duas}")
+    checa(ocr.sugerir("identidade", "qualquer coisa") == {}
+          and ocr.sugerir("certidao_transito", "") == {}, "sugeriu sem ter o que")
+    # O QUE NÃO SE LÊ: lixo, e a bomba de sempre — sem travar.
+    checa(ocr.ler(b"isto nao e pdf").texto is None, "leu o que não é PDF")
+    t0 = time.monotonic()
+    checa(ocr.ler(_pdf_bomba()).texto in (None, ""), "a bomba rendeu texto")
+    checa(time.monotonic() - t0 < ocr.PRAZO_EM_SEGUNDOS + 15, "a bomba travou a leitura")
+    print("  ok     a imagem é lida, os campos são sugeridos com o trecho, e a dúvida não vira sugestão")
+
+
+TESTES.append(teste_a_maquina_le_o_documento_digitalizado_para_SUGERIR)
+
+
 TESTES.extend([
     teste_extrai_texto_de_pdf_com_camada_de_texto,
     teste_pdf_so_imagem_nao_vira_texto_inventado,

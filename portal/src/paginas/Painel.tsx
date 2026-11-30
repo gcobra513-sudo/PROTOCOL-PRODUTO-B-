@@ -553,6 +553,37 @@ function DocumentoParaLer({
   const mudar = (campo: string) => (v: string) =>
     setValores((atual) => ({ ...atual, [campo]: v }));
 
+  // A MÁQUINA LÊ A IMAGEM E SUGERE; QUEM CONFIRMA É O GESTOR. Pedida uma vez,
+  // quando o documento é aberto na fila. Preenche só o campo que ainda está
+  // vazio — o que a pessoa já digitou não é trocado por baixo dela.
+  const [sugestao, setSugestao] = useState<api.SugestaoDeLeitura | null>(null);
+  const [lendo, setLendo] = useState(false);
+  const [pediu, setPediu] = useState(false);
+  const [abriuODocumento, setAbriuODocumento] = useState(false);
+  useEffect(() => {
+    if (!aberto || pediu || campos.length === 0) return;
+    setPediu(true);
+    setLendo(true);
+    void api.sugerirLeitura(entidade, token, doc.id).then((s) => {
+      setLendo(false);
+      if (!s) return;
+      setSugestao(s);
+      setValores((atual) => {
+        const novo = { ...atual };
+        for (const campo of campos) {
+          const lido = s.campos[campo]?.valor ?? "";
+          // A data vem AAAA-MM-DD e o mês AAAA-MM: é o que os campos esperam.
+          if (lido && !(novo[campo] ?? "").trim()) novo[campo] = lido;
+        }
+        return novo;
+      });
+    });
+  }, [aberto]);
+  const sugeridos = sugestao ? campos.filter((c) => sugestao.campos[c]) : [];
+  // COM CAMPO PREENCHIDO PELA MÁQUINA, só registra quem abriu o documento:
+  // sem isso, a sugestão viraria a leitura.
+  const faltaConferir = sugeridos.length > 0 && !abriuODocumento;
+
   async function abrir() {
     setErro("");
     // A ABA É ABERTA ANTES DO PEDIDO, ainda dentro do clique: aberta depois
@@ -566,6 +597,7 @@ function DocumentoParaLer({
       // O endereço só vale nesta sessão do navegador; soltá-lo depois de um
       // tempo devolve a memória sem fechar o documento na cara do gestor.
       setTimeout(() => URL.revokeObjectURL(endereco), 10 * 60 * 1000);
+      setAbriuODocumento(true);
     } catch (e) {
       aba?.close();
       setErro(e instanceof Error ? e.message : "não foi possível abrir");
@@ -613,6 +645,32 @@ function DocumentoParaLer({
       <Botao tipo="secundario" tamanho="pequeno" onClick={() => void abrir()}>
         Abrir o documento
       </Botao>
+
+      {lendo ? (
+        <p className="text-[15px] text-tinta/70">A máquina está lendo o documento…</p>
+      ) : sugestao?.leu && sugeridos.length > 0 ? (
+        <Aviso tom="neutro">
+          <strong>A máquina leu o documento e preencheu o que achou.</strong> Ela erra letra e
+          número: confira cada campo com o documento aberto antes de registrar.
+          <ul className="mt-2 space-y-1">
+            {[...new Set(sugeridos.map((c) => sugestao.campos[c]?.trecho ?? ""))]
+              .filter(Boolean)
+              .map((trecho) => (
+                <li key={trecho} className="text-sm text-tinta/80">Leu: «{trecho}»</li>
+              ))}
+          </ul>
+        </Aviso>
+      ) : sugestao?.leu ? (
+        <p className="text-[15px] text-tinta/70">
+          A máquina leu o documento, mas não achou os campos abaixo. Preencha olhando o documento.
+        </p>
+      ) : null}
+      {sugestao?.divergentes.length ? (
+        <Aviso tom="alerta">
+          O documento traz mais de um valor para um dos campos, e a máquina não escolheu. Veja
+          no documento qual é o certo.
+        </Aviso>
+      ) : null}
 
       {campos.includes("dispositivo") ? (
         <Escolha
@@ -673,7 +731,7 @@ function DocumentoParaLer({
       <div className="flex flex-wrap gap-3">
         <Botao
           tamanho="pequeno"
-          disabled={indo || falta.length > 0}
+          disabled={indo || falta.length > 0 || faltaConferir}
           onClick={() => void registrar("lido")}
         >
           {indo ? "Registrando…" : "Registrar o que li"}
@@ -689,6 +747,8 @@ function DocumentoParaLer({
       </div>
       {falta.length ? (
         <p className="text-sm text-tinta/60">Falta: {falta.join("; ")}.</p>
+      ) : faltaConferir ? (
+        <p className="text-sm text-tinta/60">Abra o documento para conferir o que a máquina leu.</p>
       ) : null}
       </div>
     </div>
@@ -847,8 +907,8 @@ function FilaDeConferencia({
       titulo="Documentos para ler"
       explicacao={
         <>
-          Estes documentos chegaram como imagem — foto ou scanner — e a
-          máquina não consegue ler. Abra, leia e registre.{" "}
+          Estes documentos chegaram como imagem — foto ou scanner. A máquina lê e sugere
+          o que achou; quem confere e registra é você.{" "}
           <strong>
             O que você registrar vira dado do filiado e fica com o seu nome
             como autor.
