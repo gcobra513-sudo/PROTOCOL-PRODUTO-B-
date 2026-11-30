@@ -678,7 +678,18 @@ export function Escritorio({
   const quantos = (s: string) => dados.casos.filter((c) => c.situacao === s).length;
   const filtrados = filtrarCasos(todos, { texto, situacao });
   const teses = tesesJuntas(dados.sindicatos);
-  const radar = dados.radar ?? [];
+  const { aVista: radar, descartados, aOlhar } = radarTriado(dados.radar ?? []);
+  const triar = (r: api.TemaNoRadar, marca: string) => {
+    setOcupado(true);
+    void api
+      .triarRadar(token, r.tribunal, r.numero, marca)
+      .then(() => setVersao((v) => v + 1))
+      .catch((e) => {
+        if (e instanceof api.ErroDoServidor && e.status === 401) onSessaoMorta();
+        else setErro(e instanceof Error ? e.message : "não foi possível registrar");
+      })
+      .finally(() => setOcupado(false));
+  };
   // UMA NOVIDADE POR TEMA, e não uma por sindicato: o julgamento é um só.
   const recentes = teses.filter((t) =>
     (dados.novidades ?? []).some((n) => n.id === t.id),
@@ -742,7 +753,7 @@ export function Escritorio({
             que o tribunal mexeu neles e que falam de servidor; não sabe a
             quem servem. Por isso aqui não há número de pessoas — há a
             questão, para um advogado dizer se interessa. */}
-        {radar.length ? (
+        {radar.length || descartados.length ? (
           <section id="radar" aria-label="Radar de temas novos" className="scroll-mt-4 space-y-3">
             <div>
               <h2 className="flex items-center gap-2 text-lg font-semibold text-tinta">
@@ -770,8 +781,48 @@ export function Escritorio({
                   ))}
                 </p>
                 <p className="mt-2 text-[15px] leading-relaxed text-tinta/80">{r.questao}</p>
+                {r.marca === "interessa" ? (
+                  <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[15px] text-tinta">
+                    <strong>Marcado como de interesse.</strong>
+                    <span className="text-tinta/70">Quem cuida do catálogo foi avisado.</span>
+                    <button type="button" disabled={ocupado} onClick={() => triar(r, "")}
+                            className="min-h-[44px] font-medium text-acento underline">
+                      Desfazer
+                    </button>
+                  </p>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Botao tipo="secundario" tamanho="pequeno" disabled={ocupado} onClick={() => triar(r, "interessa")}>
+                      Interessa
+                    </Botao>
+                    <Botao tipo="secundario" tamanho="pequeno" disabled={ocupado} onClick={() => triar(r, "nao_interessa")}>
+                      Não interessa
+                    </Botao>
+                  </div>
+                )}
               </div>
             ))}
+            {descartados.length ? (
+              <details className="rounded-xl border border-borda bg-carta px-4 py-3">
+                <summary className="cursor-pointer text-[15px] font-medium text-tinta">
+                  {descartados.length === 1 ? "1 tema que você descartou" : `${descartados.length} temas que você descartou`}
+                </summary>
+                <ul className="mt-2 space-y-2">
+                  {descartados.map((r) => (
+                    <li key={`${r.tribunal}-${r.numero}`} className="flex flex-wrap items-baseline gap-x-3 text-[15px] text-tinta/80">
+                      <span className="flex-1">
+                        <strong className="text-tinta">{r.tribunal}, Tema {Number(r.numero).toLocaleString("pt-BR")}</strong>
+                        {" — "}{r.questao}
+                      </span>
+                      <button type="button" disabled={ocupado} onClick={() => triar(r, "")}
+                              className="min-h-[44px] font-medium text-acento underline">
+                        Voltar ao radar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </section>
         ) : null}
       </div>
@@ -1021,7 +1072,7 @@ export function Escritorio({
         </div>
       </div>
 
-      {radar.length ? (
+      {aOlhar ? (
         <button
           type="button"
           onClick={() => onIr("tribunais")}
@@ -1029,8 +1080,8 @@ export function Escritorio({
         >
           <Radar className="h-5 w-5 shrink-0 text-acento" aria-hidden="true" />
           <span className="flex-1">
-            <strong>{radar.length}</strong>{" "}
-            {radar.length === 1 ? "tema novo no radar" : "temas novos no radar"}
+            <strong>{aOlhar}</strong>{" "}
+            {aOlhar === 1 ? "tema novo no radar para você olhar" : "temas novos no radar para você olhar"}
           </span>
           <span className="text-sm font-semibold text-acento underline">Ver</span>
         </button>

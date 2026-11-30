@@ -5835,6 +5835,68 @@ def teste_a_inscricao_de_ponta_a_ponta():
     print("  ok     abrir, convidar, inscrever, virar caso do escritório, sair, encerrar")
 
 
+def teste_o_escritorio_tria_o_radar():
+    """30/11/2026. O radar mostra temas novos FORA do catálogo, para um
+    advogado dizer se interessam. Faltava ele poder DIZER: "interessa" chega
+    a quem cuida do catálogo (que é gente — a máquina não inclui tema
+    sozinha); "não interessa" tira o tema da frente dele."""
+    import datetime as dt
+
+    from servidor import remetente, tribunais
+
+    entidade = "demo-radar-1"
+    cliente, ent, raiz = _servidor(entidade, {"PROTOCOL_EMAIL_DE_QUEM_OPERA": "nos@exemplo.invalid"})
+    _cadastrar_escritorios(ent, raiz)
+    hoje = dt.date.today()
+    dia = lambda n: (hoje - dt.timedelta(days=n)).isoformat()  # noqa: E731
+    tribunais.guardar(raiz, "STJ", [
+        tribunais.TemaLido("STJ", "2001", "afetado", "Afetado", dia(3), "", "",
+                           "Definir se a gratificação de desempenho se estende aos servidores inativos.", ""),
+        tribunais.TemaLido("STJ", "2002", "afetado", "Afetado", dia(2), "", "",
+                           "Reajuste de servidores públicos federais.", ""),
+    ], lido_em=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), fonte="https://exemplo.invalid/t.csv")
+    adv_a = lambda: _de(cliente, ADV_A, entidade)  # noqa: E731
+    adv_b = lambda: _de(cliente, ADV_B, entidade)  # noqa: E731
+    ver = lambda h: {r["numero"]: r.get("marca", "") for r in  # noqa: E731
+                     cliente.get("/api/escritorio/casos", headers=h).json()["radar"]}
+    checa(ver(adv_a()) == {"2001": "", "2002": ""}, f"o radar antes da triagem: {ver(adv_a())}")
+
+    rota = "/api/escritorio/radar"
+    interessa = {"tribunal": "STJ", "numero": "2001", "marca": "interessa"}
+    checa(cliente.post(rota, json=interessa).status_code == 401
+          and cliente.post(rota, json=interessa, headers=_gestor(cliente, entidade)).status_code == 403,
+          "quem não é do escritório triou o radar")
+    checa(cliente.post(rota, json={**interessa, "marca": "qualquer coisa"}, headers=adv_a()).status_code == 422
+          and cliente.post(rota, json={**interessa, "numero": "9999"}, headers=adv_a()).status_code == 422,
+          "aceitou marca fora da lista, ou tema que não está no radar")
+
+    idos = []
+    original = remetente.ParaArquivo.enviar_mensagem
+    remetente.ParaArquivo.enviar_mensagem = (
+        lambda self, destino, assunto, corpo: idos.append((destino, assunto + " " + corpo)))
+    try:
+        r = cliente.post(rota, json=interessa, headers=adv_a())
+        checa(r.status_code == 200, f"triar: {r.status_code} {r.text[:200]}")
+        cliente.post(rota, json=interessa, headers=adv_a())      # de novo: não avisa de novo
+        cliente.post(rota, json={"tribunal": "STJ", "numero": "2002", "marca": "nao_interessa"},
+                     headers=adv_a())
+    finally:
+        remetente.ParaArquivo.enviar_mensagem = original
+    # QUEM CUIDA DO CATÁLOGO fica sabendo — uma vez, e só do "interessa".
+    para_nos = [t_ for d, t_ in idos if d == "nos@exemplo.invalid"]
+    checa(len(para_nos) == 1 and "Tema 2001" in para_nos[0] and "STJ" in para_nos[0]
+          and "Escritório de Exemplo A" in para_nos[0] and "2002" not in para_nos[0],
+          f"o aviso a quem cuida do catálogo: {idos}")
+    checa(ver(adv_a()) == {"2001": "interessa", "2002": "nao_interessa"},
+          f"a marca não voltou na tela: {ver(adv_a())}")
+    # A TRIAGEM É DE CADA ESCRITÓRIO: o outro não herda.
+    checa(ver(adv_b()) == {"2001": "", "2002": ""}, f"um escritório herdou a triagem do outro: {ver(adv_b())}")
+    # DESFAZER.
+    cliente.post(rota, json={"tribunal": "STJ", "numero": "2002", "marca": ""}, headers=adv_a())
+    checa(ver(adv_a())["2002"] == "", "desfazer a triagem")
+    print("  ok     interessa avisa quem cuida do catálogo; não interessa some; cada escritório o seu")
+
+
 def teste_os_avisos_da_inscricao_saem_pela_ferramenta():
     """30/11/2026. Liberada a inscrição, quem ela alcança é avisado por
     e-mail — pela ferramenta que o agendador roda, no e-mail que o
@@ -6339,6 +6401,7 @@ TESTES = [
     teste_o_calculo_em_outro_processo_da_o_mesmo_resultado,
     teste_a_inscricao_de_ponta_a_ponta,
     teste_os_avisos_da_inscricao_saem_pela_ferramenta,
+    teste_o_escritorio_tria_o_radar,
     teste_o_escritorio_propoe_a_inscricao_e_o_gestor_libera,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,

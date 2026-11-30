@@ -57,6 +57,7 @@ from . import cofre as cofres
 from . import pdf_isolado
 from . import contas as contas_
 from . import despacho as despacho_
+from . import triagem
 from . import documentos_do_sindicato as lote
 from . import (
     acervo,
@@ -3804,6 +3805,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 403, "esta sessão não é de um escritório")
         sindicatos, casos, possiveis, novas = [], [], [], []
         radar: dict[tuple[str, str], dict] = {}
+        triado: dict[tuple[str, str], str] = {}
         for ent in sorted(cadastro.todas(), key=lambda e: e.apelido):
             try:
                 dele = casos_do_escritorio(ent.apelido, pedido)
@@ -3815,6 +3817,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             sindicatos.append({
                 "entidade": ent.apelido, "nome": ent.nome,
                 "escritorio": dele["escritorio"]["nome"],
+                "escritorio_id": dele["escritorio"]["id"],
                 "casos": len(dele["casos"]),
                 "aguardando": conta_por(escritorios.ENCAMINHADO),
                 "pendentes": conta_por(escritorios.PENDENTE),
@@ -3828,6 +3831,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             sindicatos[-1]["teses"] = do_sindicato["teses"]
             for r in do_sindicato.get("radar", []):
                 radar.setdefault((r["tribunal"], r["numero"]), r)
+            # O QUE ESTE ESCRITÓRIO JÁ DISSE de cada tema do radar.
+            triado.update(triagem.de(ent.pasta(cfg.raiz),
+                                     dele["escritorio"]["id"]))
             novas += [{**n, "entidade": ent.apelido, "sindicato": ent.nome}
                       for n in do_sindicato["novidades"]]
         return {"sindicatos": sindicatos, "casos": casos,
@@ -3836,8 +3842,50 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                     reverse=True),
                 # O RADAR é do tribunal, não de um sindicato: o mesmo tema
                 # aparece uma vez só, mesmo com vários clientes.
-                "radar": sorted(radar.values(), key=lambda r: r["data"],
-                                reverse=True)}
+                "radar": sorted(
+                    ({**r, "marca": triado.get((r["tribunal"], r["numero"]),
+                                               "")}
+                     for r in radar.values()),
+                    key=lambda r: r["data"], reverse=True)}
+
+    @app.post("/api/escritorio/radar")
+    def triar_o_radar(pedido: Request,
+                      corpo: dict = Body(default_factory=dict)) -> dict:
+        """O escritório diz se um tema do radar interessa (`triagem.py`).
+
+        "Interessa" NÃO INCLUI O TEMA NO CATÁLOGO: avisa quem cuida dele.
+        Só se tria o que está no radar deste escritório agora — a rota não
+        serve para gravar tribunal e número quaisquer."""
+        sessao = _sessao_de(pedido)
+        visao = _visao_unica(pedido)
+        tribunal = str(corpo.get("tribunal") or "")
+        numero = str(corpo.get("numero") or "")
+        marca = str(corpo.get("marca") or "")
+        tema = next((r for r in visao["radar"]
+                     if (r["tribunal"], r["numero"]) == (tribunal, numero)),
+                    None)
+        if marca not in triagem.MARCAS or tema is None:
+            raise _problema(422, "este tema não está no seu radar")
+        mudou, nomes = False, []
+        for x in visao["sindicatos"]:
+            ent = _entidade(x["entidade"])
+            _auditar(ent, "triar_radar", quem_hash=sessao.cpf_hash)
+            if triagem.marcar(ent.pasta(cfg.raiz), x["escritorio_id"],
+                              tribunal, numero, marca, quem=sessao.cpf_hash):
+                mudou = True
+            nomes.append(f"{x['escritorio']} ({ent.nome})")
+        if mudou and marca == "interessa" and cfg.email_de_quem_opera:
+            # QUEM CUIDA DO CATÁLOGO FICA SABENDO. É o ponto da marca: o
+            # tema só entra no catálogo por gente, e gente precisa saber.
+            _despachar(lambda: correio.enviar_mensagem(
+                cfg.email_de_quem_opera,
+                f"Radar: {tribunal}, Tema {numero} interessa a um escritório",
+                f"{'; '.join(sorted(set(nomes)))} marcou como de interesse "
+                f"o {tribunal}, Tema {numero}, que não está no catálogo.\n\n"
+                f"Questão: {tema['questao']}\n\n"
+                f"Nada foi incluído: incluir um tema é decisão de quem "
+                f"cuida do catálogo, conferida por advogado."))
+        return {"marca": marca}
 
     @app.get("/api/escritorio/casos")
     def visao_unica_do_escritorio(pedido: Request) -> dict:

@@ -830,6 +830,9 @@ export interface TemaNoRadar {
   casou: string[];
   /** O tribunal não deu a data: vale o dia em que a leitura viu. */
   data_da_leitura?: boolean;
+  /** O que ESTE escritório já disse do tema: "interessa", "nao_interessa"
+   *  ou "" (ainda não disse). */
+  marca?: string;
 }
 
 export interface VisaoUnicaDoEscritorio {
@@ -922,6 +925,12 @@ export const casosDoEscritorio = (apelido: string, token: string) =>
 export const visaoUnicaDoEscritorio = (token: string) =>
   comSessao<VisaoUnicaDoEscritorio>(
     "/api/escritorio/casos", token, "não foi possível abrir os casos",
+  );
+
+/** O escritório diz se um tema do radar interessa. "" desfaz. */
+export const triarRadar = (token: string, tribunal: string, numero: string, marca: string) =>
+  comSessao<{ marca: string }>(
+    "/api/escritorio/radar", token, "não foi possível registrar", { tribunal, numero, marca },
   );
 
 export const situarCaso = (
