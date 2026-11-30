@@ -741,3 +741,18 @@ export function resumoDoEnvioDaFicha(p: PreviaDaFicha): string[] {
   }
   return linhas;
 }
+
+
+/** "Números das 14:32", ou "" quando são de agora mesmo (menos de um
+ *  minuto) ou quando o servidor não disse a hora. Dizer a hora de um número
+ *  de dez segundos atrás só faria o gestor desconfiar dele. */
+export function horaDosNumeros(atualizadoEm: string, agora: Date = new Date()): string {
+  const quando = new Date(atualizadoEm);
+  if (!atualizadoEm || Number.isNaN(quando.getTime())) return "";
+  if (agora.getTime() - quando.getTime() < 60_000) return "";
+  const hora = quando.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const outroDia = quando.toDateString() !== agora.toDateString();
+  return outroDia
+    ? `Números de ${quando.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, ${hora}`
+    : `Números das ${hora}`;
+}

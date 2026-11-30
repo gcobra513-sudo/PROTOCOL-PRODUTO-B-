@@ -36,6 +36,7 @@ import {
   resumoDoEnvioDoRol,
   resumoDoRolVigente,
   atalhoDoGargalo,
+  horaDosNumeros,
 } from "./painel";
 
 function g(quem: string, o_que: string, n: number): Gargalo {
@@ -682,5 +683,21 @@ describe("o envio da ficha financeira, dito ao gestor", () => {
   it("avisa quando ninguém do arquivo é da base", () => {
     expect(resumoDoEnvioDaFicha({ ...previa, pessoas: 0, competencias: 0, fora_da_base: 4 })[0])
       .toContain("Ninguém deste arquivo é da sua base");
+  });
+});
+
+
+describe("a hora dos números do painel", () => {
+  const agora = new Date("2026-11-30T14:40:00");
+  it("não diz hora de número fresco, nem inventa uma", () => {
+    expect(horaDosNumeros("", agora)).toBe("");
+    expect(horaDosNumeros("isto não é data", agora)).toBe("");
+    expect(horaDosNumeros(new Date("2026-11-30T14:39:30").toISOString(), agora)).toBe("");
+  });
+  it("diz a hora do número de minutos atrás", () => {
+    expect(horaDosNumeros(new Date("2026-11-30T14:32:00").toISOString(), agora)).toBe("Números das 14:32");
+  });
+  it("de outro dia, diz o dia", () => {
+    expect(horaDosNumeros(new Date("2026-11-29T23:10:00").toISOString(), agora)).toBe("Números de 29/11, 23:10");
   });
 });

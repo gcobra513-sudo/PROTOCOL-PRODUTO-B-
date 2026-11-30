@@ -5524,6 +5524,38 @@ def teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal():
     print("  ok     o gestor inclui, mantém e retira o escritório parceiro")
 
 
+def teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo():
+    """DECISÃO DE 30/11/2026. O painel de um sindicato grande pode mostrar
+    números de minutos atrás, com a hora. Duas coisas não podem falhar: a
+    hora vem na resposta, e o gestor que ACABOU de mudar a base (qualquer
+    gravação nas rotas do sindicato) não recebe o número de antes."""
+    entidade = "demo-hora-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "UMA (CADASTRO DE EXEMPLO)", "c@exemplo.invalid")]))
+    g = _gestor(cliente, entidade)
+    r = cliente.get(f"/api/entidade/{entidade}/panorama", headers=g).json()
+    checa(r["pessoas"] == 1 and str(r.get("atualizado_em", "")).startswith("20"),
+          f"o panorama não diz de quando é: {r.get('atualizado_em')}")
+    guardados = cliente.app.state.retratos._guardados
+    checa(entidade in guardados, "o retrato não ficou guardado")
+    # Uma rota que só LÊ não esquece; a que GRAVA, esquece.
+    cliente.get(f"/api/entidade/{entidade}/pessoas", headers=g)
+    checa(entidade in guardados, "uma leitura mandou esquecer o retrato")
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "UMA (CADASTRO DE EXEMPLO)", "c@exemplo.invalid"),
+        (D_PLAN, "OUTRA (CADASTRO DE EXEMPLO)", "d@exemplo.invalid")]))
+    checa(entidade not in guardados,
+          "o gestor gravou a planilha e o retrato de antes continuou guardado")
+    # Gravação RECUSADA não esquece nada (não mudou nada).
+    cliente.get(f"/api/entidade/{entidade}/panorama", headers=g)
+    cliente.post(f"/api/entidade/{entidade}/escritorios", json={"ato": "x"}, headers=g)
+    checa(entidade in guardados, "um pedido recusado mandou esquecer")
+    r = cliente.get(f"/api/entidade/{entidade}/panorama?agora=1", headers=g).json()
+    checa(r["pessoas"] == 2, f"depois da planilha: {r['pessoas']}")
+    print("  ok     o painel diz a hora; quem grava vê o número novo")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -5871,6 +5903,7 @@ TESTES = [
     teste_o_correio_fora_nao_derruba_o_encaminhamento,
     teste_o_escritorio_nao_enche_a_caixa_do_filiado,
     teste_o_gestor_mantem_os_escritorios_parceiros_pelo_portal,
+    teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,

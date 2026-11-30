@@ -73,6 +73,7 @@ import {
   resumoDasMudancas,
   resumoDoApagamento,
   rotuloDoDispositivo,
+  horaDosNumeros,
 } from "../lib/painel";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
 import { resumoDoEscritorio, rotuloDaSituacao } from "../lib/escritorio";
@@ -1817,6 +1818,17 @@ export function Painel({
     void api.verTeses(entidade, token).then(setTeses).catch(() => setTeses(null));
   }, [entidade, token]);
   const [todosForaDeAlcance, setTodosForaDeAlcance] = useState(false);
+  const [atualizando, setAtualizando] = useState(false);
+
+  /** "Atualizar agora": os números exatos, mesmo que demore. */
+  function atualizarAgora() {
+    setAtualizando(true);
+    void api
+      .verPanorama(entidade, token, true)
+      .then(setPanorama)
+      .catch(() => undefined)
+      .finally(() => setAtualizando(false));
+  }
 
   useEffect(() => {
     if (!token) return;
@@ -1938,6 +1950,18 @@ export function Painel({
       {/* OS NÚMEROS DA BASE, antes de tudo — e cada um ABRE a lista do que
           conta. Número que não vira nomes obriga o gestor a procurar por
           conta própria quem são aquelas pessoas. */}
+      {/* DE QUANDO SÃO OS NÚMEROS. Num sindicato grande o painel mostra os
+          de alguns minutos atrás em vez de fazer esperar — e diz a hora.
+          Some quando são de agora: hora em número fresco só gera dúvida. */}
+      {panorama && horaDosNumeros(panorama.atualizado_em) ? (
+        <p className={"items-center gap-x-3 gap-y-1 text-[15px] text-tinta/70 " + (aba === "resumo" ? "flex flex-wrap" : "hidden lg:flex lg:flex-wrap")}>
+          <span>{horaDosNumeros(panorama.atualizado_em)}.</span>
+          <button type="button" disabled={atualizando} onClick={atualizarAgora}
+                  className="min-h-[44px] font-medium text-acento underline disabled:opacity-60 sm:min-h-0">
+            {atualizando ? "Atualizando…" : "Atualizar agora"}
+          </button>
+        </p>
+      ) : null}
       <div className={"grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 " + (aba === "resumo" ? "grid" : "hidden lg:grid")}>
         <Destaque
           cor="roxo"

@@ -361,6 +361,40 @@ def exigir_bibliotecas(achar=None) -> None:
             "`pip install -r servidor/requirements.txt`.")
 
 
+class EsquecerORetratoAoMudar:
+    """O GESTOR QUE MUDOU A BASE VÊ O NÚMERO NOVO. Todo pedido de gravação
+    que deu certo nas rotas de um sindicato (`POST /api/entidade/<x>/…`)
+    manda esquecer o retrato guardado dele — o painel pode mostrar número de
+    minutos atrás a quem só olha, nunca a quem acabou de enviar a planilha.
+
+    Num lugar só, e não rota por rota: rota nova de gravação que esquecesse
+    de avisar mostraria o número de antes, com a hora ao lado, a quem acabou
+    de mudá-lo. ASGI puro, sem ler o corpo.
+    """
+
+    _ROTA = re.compile(r"^/api/entidade/([^/]+)/")
+
+    def __init__(self, app, retratos) -> None:
+        self.app = app
+        self.retratos = retratos
+
+    async def __call__(self, scope, receive, send):
+        casou = (self._ROTA.match(scope.get("path", ""))
+                 if scope["type"] == "http" and scope.get("method") == "POST"
+                 else None)
+        if casou is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def enviar(mensagem):
+            if (mensagem["type"] == "http.response.start"
+                    and mensagem["status"] < 400):
+                self.retratos.esquecer(casou.group(1))
+            await send(mensagem)
+
+        await self.app(scope, receive, enviar)
+
+
 class CabecalhosDeProtecao:
     """Acrescenta os cabeçalhos que não dependem de onde o servidor está.
 
@@ -439,6 +473,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     trava_dos_marcadores = threading.Lock()
     # O que custa caro calcular sobre a base inteira. Ver `retrato.py`.
     retratos = retrato.Retratos()
+    retrato.dar_a_vez_mais_vezes()
     # AS CONTAS DOS FILIADOS (CPF + senha). Ver `contas.py`.
     contas = contas_.Contas(cfg.raiz, cfg.segredo)
     # VIGIADO: todo envio deste processo passa por aqui, e o resultado fica
@@ -565,6 +600,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     # para o servidor não depender de quem está na frente — a demonstração
     # hospedada não tinha ninguém, e respondia sem nenhum (medido em 16/11).
     app.add_middleware(CabecalhosDeProtecao, nao_indexar=cfg.modo_ensaio)
+    app.add_middleware(EsquecerORetratoAoMudar, retratos=retratos)
 
     def _entidade(apelido: str) -> entidades.Entidade:
         try:
@@ -2088,7 +2124,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # e o painel continuou sem olhar, cobrando do sindicato "a leitura
         # da sentença já entregue" de sentença já lida. Sem banco não há
         # achado gravado: o panorama sai sem documento, e DIZ isso.
-        da_base = _retrato_da_base(ent)
+        # `?agora=1` é o botão "atualizar agora" do painel.
+        da_base = _retrato_da_base(
+            ent, exato=pedido.query_params.get("agora") == "1")
         visao = da_base["panorama"]
         return {
             "entidade": ent.apelido,
@@ -2099,6 +2137,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "pessoas": visao.pessoas,
             "cadastrados": visao.cadastrados,
             "aptos": visao.aptos,
+            # DE QUANDO SÃO ESTES NÚMEROS. Num sindicato grande podem ser
+            # de alguns minutos atrás, e a tela diz a hora.
+            "atualizado_em": da_base["calculado_em"],
             "categorias": list(visao.categorias),
             "catalogo": visao.catalogo,
             "leu_documentos": visao.leu_documentos,
@@ -3162,8 +3203,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         sessao = _sessao_de(pedido)
         alvo = _acao_do_catalogo(ent, str(corpo.get("acao") or "").strip())
         _auditar(ent, "encaminhar_ao_escritorio", quem_hash=sessao.cpf_hash)
-        participam = set(
-            _retrato_da_base(ent)["a_encaminhar"].get(alvo.id, []))
+        participam = set(_retrato_da_base(ent, exato=True)
+                         ["a_encaminhar"].get(alvo.id, []))
         try:
             plano = escritorios.encaminhar(
                 ent.pasta(cfg.raiz), participam, acao=alvo.id,
@@ -3628,7 +3669,13 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             ],
         }
 
-    def _retrato_da_base(ent: entidades.Entidade) -> dict:
+    #: Quanto o painel de um sindicato GRANDE pode estar atrás, em segundos.
+    #: Só vale quando o cálculo é lento (`retrato.LENTO_A_PARTIR_DE`), e a
+    #: tela diz a hora do número. Decidido em 30/11/2026.
+    ATRASO_DO_PAINEL = 300.0
+
+    def _retrato_da_base(ent: entidades.Entidade, *,
+                         exato: bool = False) -> dict:
         """TUDO O QUE AS TELAS DO SINDICATO TIRAM DA BASE INTEIRA, de UMA
         busca e UMA avaliação — e guardado enquanto o carimbo for o mesmo.
 
@@ -3657,6 +3704,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                         base=(registros, lidos)),
                     "mudancas": _o_que_mudou(ent, catalogo, registros),
                 }
+                # A HORA DO NÚMERO é a de quando a base foi LIDA.
+                saida["calculado_em"] = dt.datetime.now(dt.UTC).isoformat(
+                    timespec="seconds")
                 pessoas = _avaliar(ent, registros, lidos)
                 leu = lidos is not None
                 del registros, lidos
@@ -3677,7 +3727,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         if not cfg.tem_banco:
             # SEM BANCO NÃO HÁ CARIMBO, e nada é guardado.
             return calcular()
-        return retratos.de(ent.apelido, "base", _carimbo(ent), calcular)
+        # `exato` é para quem vai DECIDIR com o número (encaminhar gente a
+        # um escritório) ou pediu "atualizar agora": esse nunca recebe o
+        # guardado de minutos atrás.
+        return retratos.de(ent.apelido, "base", _carimbo(ent), calcular,
+                           atraso=0.0 if exato else ATRASO_DO_PAINEL)
 
     def _cpf_mascarado(cpf: str) -> str:
         """`***.444.777-**`: dá para o gestor distinguir dois homônimos, e
