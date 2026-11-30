@@ -43,6 +43,7 @@ import {
   diasNaFila,
   filtrarCasos,
   ordemDeTrabalho,
+  radarTriado,
   rotuloDaSituacao,
   tomDaSituacao,
 } from "../lib/escritorio";
