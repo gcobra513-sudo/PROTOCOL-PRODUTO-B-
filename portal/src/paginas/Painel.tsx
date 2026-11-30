@@ -119,7 +119,9 @@ function OQueResolverPrimeiro({ p }: { p: api.Panorama }) {
   return (
     <Cartao
       titulo="O que resolver primeiro"
-      explicacao={p.manchete}
+      // A manchete e o quadro logo abaixo diziam a mesma coisa. Com o que
+      // resolver em destaque, a frase só repete; sem ele, é ela que fala.
+      explicacao={alvo ? undefined : p.manchete}
     >
       {alvo ? (
         <div className="rounded-md border border-acento/40 bg-acento/5 p-5">
