@@ -244,9 +244,12 @@ def teste_o_lembrete_perto_do_prazo():
     checa(longe.aos_filiados() == [], f"lembrou a dez dias do prazo: {longe.para()}")
     perto = Correio()
     r = avisar(pasta, perto, quadro, hoje="2026-12-16")
-    checa(perto.para() == [EMAILS[A]] and r["lembretes"] == 1,
+    # (C, convidada e não inscrita, recebe o OUTRO lembrete — o de quem não
+    # se inscreveu. Aqui interessa o de quem deve documento.)
+    dos_documentos = lambda c: sorted(d for d, a, _ in c.idos if "documentos" in a)  # noqa: E731
+    checa(dos_documentos(perto) == [EMAILS[A]] and r["lembretes"] == 1,
           f"o lembrete foi para quem não devia: {perto.para()} {r}")
-    _, assunto, corpo = perto.idos[0]
+    _, assunto, corpo = next(x for x in perto.idos if "documentos" in x[1])
     checa("20/12/2026" in assunto + corpo and "STJ, Tema 1" in corpo and A not in assunto + corpo,
           f"o lembrete: {assunto} / {corpo}")
     amanha = Correio()
@@ -257,7 +260,7 @@ def teste_o_lembrete_perto_do_prazo():
     avisar(pasta, amanha, quadro, hoje="2026-12-18")
     checa(amanha.idos == [], "lembrou longe do prazo novo")
     avisar(pasta, amanha, quadro, hoje="2026-12-27")
-    checa(amanha.para() == [EMAILS[A]], f"o prazo novo não teve lembrete: {amanha.para()}")
+    checa(dos_documentos(amanha) == [EMAILS[A]], f"o prazo novo não teve lembrete: {amanha.para()}")
     depois = Correio()
     avisar(pasta, depois, quadro, hoje="2026-12-31")
     checa(depois.idos == [], "lembrou depois do prazo")
@@ -307,6 +310,76 @@ def teste_o_escritorio_recebe_o_resumo_dos_inscritos():
 
 
 TESTES.append(teste_o_escritorio_recebe_o_resumo_dos_inscritos)
+
+
+def teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez():
+    """30/11/2026. O convite sai uma vez, e quem não abriu aquele e-mail
+    perde o prazo sem saber. Perto do fim, quem foi convidado e ainda não se
+    inscreveu recebe UM lembrete — e só um por prazo."""
+    secao("o lembrete a quem não se inscreveu")
+    pasta = pasta_nova()
+    c = abrir(pasta)
+    quadro = {CHAVE: {A: False, B: False, C: False, D: False}}
+    avisar(pasta, Correio(), quadro, hoje="2026-12-01")        # os convites
+    chamadas.inscrever(pasta, c.id, A, base_de=lambda: {A, B, C, D}, hoje="2026-12-02")
+    quadro_depois = {CHAVE: {A: False, B: False, D: False}}   # C deixou de ser alcançada
+
+    longe = Correio()
+    r = avisar(pasta, longe, quadro_depois, hoje="2026-12-10")
+    checa(longe.aos_filiados() == [] and r["ultimas"] == 0, f"lembrou longe do prazo: {longe.para()}")
+    perto = Correio()
+    r = avisar(pasta, perto, quadro_depois, hoje="2026-12-16")
+    # A já se inscreveu; C não é mais alcançada; D não tem e-mail. Sobra B.
+    checa(sorted(d for d, _, _ in perto.aos_filiados()) == [EMAILS[B]] and r["ultimas"] == 1,
+          f"o lembrete foi para quem não devia: {perto.para()} {r}")
+    _, assunto, corpo = perto.aos_filiados()[0]
+    checa("20/12/2026" in assunto + corpo and "STJ, Tema 1" in corpo
+          and "não precisa fazer nada" in corpo and "você se enquadra" not in corpo.lower()
+          and not any(x in assunto + corpo for x in (A, B, C, D)),
+          f"o texto do lembrete: {assunto} / {corpo}")
+    de_novo = Correio()
+    avisar(pasta, de_novo, quadro_depois, hoje="2026-12-17")
+    checa(de_novo.aos_filiados() == [], "LEMBROU DUAS VEZES quem não se inscreveu")
+    # PRORROGADA: o prazo novo tem o lembrete dele.
+    chamadas.prorrogar(pasta, c.id, "2026-12-30", hoje="2026-12-17")
+    avisar(pasta, de_novo, quadro_depois, hoje="2026-12-27")
+    checa(sorted(d for d, _, _ in de_novo.aos_filiados()) == [EMAILS[B]],
+          f"o prazo novo não teve lembrete: {de_novo.para()}")
+
+    # CONVIDADO HOJE não é lembrado hoje: seriam dois e-mails seguidos.
+    pasta = pasta_nova()
+    abrir(pasta, hoje="2026-12-17")
+    junto = Correio()
+    r = avisar(pasta, junto, {CHAVE: {A: False}}, hoje="2026-12-17")
+    checa(len(junto.aos_filiados()) == 1 and r["convites"] == 1 and r["ultimas"] == 0,
+          f"convidou e lembrou na mesma rodada: {[a for _, a, _ in junto.idos]}")
+    amanha = Correio()
+    r = avisar(pasta, amanha, {CHAVE: {A: False}}, hoje="2026-12-18")
+    checa(r["ultimas"] == 1, f"no dia seguinte ao convite, perto do prazo, não lembrou: {r}")
+
+    # É ENVIO EM MASSA: para quando o tempo acaba, e continua depois.
+    pasta = pasta_nova()
+    c = abrir(pasta)
+    muitos = {cpf(300 + n): False for n in range(20)}
+    emails = {k: f"q{n}@exemplo.invalid" for n, k in enumerate(sorted(muitos))}
+    def rodar(correio, hoje, **mais):
+        return convocacao.avisar(
+            pasta, sindicato="S", onde="o portal", correio=correio, quadro={CHAVE: muitos},
+            email_de=emails.get, ainda_na_base=lambda cpfs: set(cpfs), hoje=hoje, **mais)
+    rodar(Correio(), "2026-12-01")
+    conta = iter(range(1000))
+    primeiro = Correio()
+    r = rodar(primeiro, "2026-12-16", acabou=lambda: next(conta) >= 8, lote=3)
+    checa(0 < len(primeiro.idos) < 20 and r["restam"] == 20 - len(primeiro.idos),
+          f"o lembrete em massa não parou no tempo: {len(primeiro.idos)} {r}")
+    segundo = Correio()
+    r = rodar(segundo, "2026-12-16")
+    checa(len(primeiro.idos) + len(segundo.idos) == 20 and not set(primeiro.para()) & set(segundo.para())
+          and r["restam"] == 0, f"não continuou de onde parou: {r}")
+    print("  ok     só quem foi convidado antes e não entrou; uma vez por prazo; com freio")
+
+
+TESTES.append(teste_quem_foi_convidado_e_nao_se_inscreveu_e_lembrado_uma_vez)
 
 
 def main() -> int:

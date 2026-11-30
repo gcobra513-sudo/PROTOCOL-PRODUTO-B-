@@ -314,6 +314,7 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
           </div>
           <p className="text-[15px] text-tinta/80">
             Ao abrir, os filiados alcançados que têm e-mail no cadastro do sindicato são avisados por e-mail.
+            A cinco dias do prazo, quem não se inscreveu recebe um lembrete, uma vez.
           </p>
         </div>
       ) : null}
@@ -342,7 +343,7 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
                   {c.escritorio.nome} quer abrir esta inscrição. Se você liberar,{" "}
                   <strong>{c.podem}</strong> {c.podem === 1 ? "filiado vê" : "filiados veem"} o convite
                   e podem se inscrever até {api.diaDito(c.ate)}. Quem tem e-mail no cadastro do
-                  sindicato é avisado por e-mail, em nome do sindicato.
+                  sindicato é avisado por e-mail, em nome do sindicato, e lembrado uma vez perto do prazo.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Botao tipo="principal" tamanho="pequeno" disabled={indo}

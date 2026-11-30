@@ -7,6 +7,9 @@ aparece para quem entra no portal por acaso não alcança (decidido em
 
 1. **O CONVITE.** Liberada a inscrição, quem ela alcança é avisado, uma vez.
 2. **O LEMBRETE.** Perto do prazo, quem se inscreveu e ainda deve documento.
+   E quem foi CONVIDADO e não se inscreveu recebe um único lembrete de que o
+   prazo está acabando: o convite sai uma vez, e quem não abriu aquele
+   e-mail perderia o prazo sem saber.
 3. **O RESUMO AO ESCRITÓRIO.** Quantos se inscreveram desde o último aviso —
    um por dia com a contagem, não um por pessoa: um e-mail a cada inscrito
    é o ruído que faz o escritório parar de abrir os e-mails do portal.
@@ -86,6 +89,23 @@ def mensagem_de_lembrete(*, sindicato: str, rotulo: str, ate: str,
     )
 
 
+def mensagem_de_ultima_chamada(*, sindicato: str, rotulo: str,
+                               escritorio: str, ate: str, dias: int,
+                               onde: str) -> tuple[str, str]:
+    quanto = ("termina hoje" if dias == 0 else "termina amanhã" if dias == 1
+              else f"termina em {dias} dias")
+    return (
+        f"{sindicato}: a inscrição {quanto}",
+        f"A inscrição do {sindicato} para: {rotulo}, com o {escritorio}, "
+        f"{quanto}, em {_data(ate)}.\n\n"
+        f"Pelo cadastro do sindicato, este pode ser o seu caso, e você "
+        f"ainda não se inscreveu. Entre em {onde} para ver o que vale para "
+        f"você e decidir.\n\n"
+        f"Se não quiser participar, não precisa fazer nada: este é o único "
+        f"lembrete deste prazo. Não responda a esta mensagem.\n",
+    )
+
+
 def mensagem_de_resumo(*, sindicato: str, rotulo: str, novos: int,
                        total: int, ate: str) -> tuple[str, str]:
     quantos = "1 novo inscrito" if novos == 1 else f"{novos} novos inscritos"
@@ -110,8 +130,8 @@ def avisar(pasta: pathlib.Path, *, sindicato: str, onde: str, correio,
     depende da pessoa mandar alguma coisa.
     """
     hoje = hoje or chamadas._hoje()
-    conta = {"convites": 0, "sem_email": 0, "lembretes": 0, "escritorios": 0,
-             "falharam": 0, "restam": 0}
+    conta = {"convites": 0, "sem_email": 0, "lembretes": 0, "ultimas": 0,
+             "escritorios": 0, "falharam": 0, "restam": 0}
     todas = chamadas.todas(pasta)
     # O PEQUENO PRIMEIRO. O convite em massa pode levar a rodada inteira, e
     # o resumo ao escritório e o lembrete de prazo não podem esperar por ele.
@@ -125,7 +145,13 @@ def avisar(pasta: pathlib.Path, *, sindicato: str, onde: str, correio,
     seguidas = [0]
     for c in abertas:
         _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
-                  ainda_na_base, conta, acabou, pausa, lote, seguidas)
+                  ainda_na_base, conta, acabou, pausa, lote, seguidas, hoje)
+    # POR ÚLTIMO, o lembrete a quem não se inscreveu: também é em massa, e
+    # um convite que ainda não saiu vale mais que um lembrete.
+    for c in abertas:
+        _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
+                        ainda_na_base, conta, acabou, pausa, lote, seguidas,
+                        hoje)
     return conta
 
 
@@ -182,8 +208,56 @@ def _lembrar(pasta, c, sindicato, onde, correio, quadro, email_de,
             ate=c.ate)
 
 
+def _chamar_de_novo(pasta, c, sindicato, onde, correio, quadro, email_de,
+                    ainda_na_base, conta, acabou, pausa, lote, seguidas,
+                    hoje) -> None:
+    dias = (dt.date.fromisoformat(c.ate) - dt.date.fromisoformat(hoje)).days
+    if not 0 <= dias <= DIAS_DO_LEMBRETE:
+        return
+    dono = escritorios.por_id(pasta, c.escritorio)
+    # SÓ QUEM JÁ FOI CONVIDADO, em dia anterior, continua alcançado e não
+    # entrou. Quem a tese deixou de alcançar não é chamado de novo.
+    fila = sorted((chamadas.convidados_antes_de(pasta, c.id, hoje)
+                   & set(quadro.get((c.trilha, c.referencia), {})))
+                  - chamadas.inscritos(pasta, c.id)
+                  - chamadas.lembrados(pasta, c.id, c.ate, "ultima"))
+    assunto, corpo = mensagem_de_ultima_chamada(
+        sindicato=sindicato, rotulo=c.rotulo, ate=c.ate, dias=dias, onde=onde,
+        escritorio=dono.nome if dono else "um escritório parceiro")
+    foram: list[str] = []
+
+    def anotar() -> None:
+        if foram:
+            conta["ultimas"] += chamadas.anotar_avisos(
+                pasta, "ultima", c.id, foram, ainda_na_base=ainda_na_base,
+                ate=c.ate)
+            foram.clear()
+
+    for n, cpf in enumerate(fila):
+        if acabou() or seguidas[0] >= FALHAS_SEGUIDAS:
+            conta["restam"] += len(fila) - n
+            break
+        destino = email_de(cpf)
+        if not destino:
+            continue
+        try:
+            correio.enviar_mensagem(destino, assunto, corpo)
+        except Exception:  # noqa: BLE001
+            conta["falharam"] += 1
+            seguidas[0] += 1
+            continue
+        seguidas[0] = 0
+        foram.append(cpf)
+        if len(foram) >= lote:
+            anotar()
+        if pausa:
+            time.sleep(pausa)
+    anotar()
+
+
 def _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
-              ainda_na_base, conta, acabou, pausa, lote, seguidas) -> None:
+              ainda_na_base, conta, acabou, pausa, lote, seguidas,
+              hoje) -> None:
     dono = escritorios.por_id(pasta, c.escritorio)
     alcancados = set(quadro.get((c.trilha, c.referencia), {}))
     # QUEM JÁ SE INSCREVEU não precisa de convite; quem já recebeu, também.
@@ -198,7 +272,8 @@ def _convidar(pasta, c, sindicato, onde, correio, quadro, email_de,
     def anotar() -> None:
         if foram:
             conta["convites"] += chamadas.anotar_avisos(
-                pasta, "convite", c.id, foram, ainda_na_base=ainda_na_base)
+                pasta, "convite", c.id, foram, ainda_na_base=ainda_na_base,
+                dia=hoje)
             foram.clear()
 
     for n, cpf in enumerate(fila):

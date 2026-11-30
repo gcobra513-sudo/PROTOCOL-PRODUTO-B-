@@ -133,7 +133,8 @@ def main() -> int:
         pausa=(1.0 / por_segundo) if de_verdade else 0.0)
 
     print(f"{ent.apelido}: {r['convites']} convite(s), {r['lembretes']} "
-          f"lembrete(s) de prazo, {r['escritorios']} resumo(s) a escritório; "
+          f"lembrete(s) de prazo a inscritos, {r['ultimas']} a quem não se "
+          f"inscreveu, {r['escritorios']} resumo(s) a escritório; "
           f"{r['sem_email']} alcançado(s) sem e-mail no sindicato")
     if r["falharam"]:
         print(f"{r['falharam']} aviso(s) de inscrição NÃO saíram em "
@@ -141,7 +142,7 @@ def main() -> int:
               file=sys.stderr)
         return 1
     if r["restam"]:
-        print(f"o tempo da rodada acabou: {r['restam']} convite(s) ficam "
+        print(f"o tempo da rodada acabou: {r['restam']} aviso(s) ficam "
               f"para a próxima")
         return AINDA_HA
     return 0
