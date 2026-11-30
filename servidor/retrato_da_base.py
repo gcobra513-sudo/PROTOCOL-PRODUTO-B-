@@ -29,7 +29,7 @@ import subprocess
 import sys
 
 from nucleo import cadastro as conta
-from nucleo import entendimentos, panorama, participacao
+from nucleo import entendimentos, motor, panorama, participacao
 
 from . import banco, deposito, fichas, substituidos, vigia
 
@@ -186,6 +186,14 @@ def calcular(raiz: pathlib.Path, banco_url: str, ambiente: dict, ent) -> dict:
     saida["a_encaminhar"] = {acao.id: a_encaminhar(pessoas, acao.id)
                              for acao in catalogo.acoes}
     saida["nomes"] = {a.cpf: a.nome for a in pessoas}
+    # QUANTOS cada tese ou ação alcança (quem não está FORA dela): é o
+    # "podem se inscrever" da inscrição com prazo. Contagem, sem nomes.
+    alcance: dict[str, int] = {}
+    for a in pessoas:
+        for o in a.oportunidades:
+            if o.veredicto != motor.NAO_PODE:
+                alcance[o.referencia] = alcance.get(o.referencia, 0) + 1
+    saida["alcance"] = alcance
     # JÁ EM TEXTO, e pessoa por pessoa: 40 mil dicionários guardados pesam
     # dez vezes o texto que viram, e montar a lista inteira antes de
     # converter dobrava o pico.

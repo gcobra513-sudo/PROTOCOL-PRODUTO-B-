@@ -604,7 +604,47 @@ export interface MinhasAcoes {
   pendencias: GrupoDePendencia[];
   /** Com qual escritório está cada caso da pessoa, e em que situação. */
   encaminhamentos?: Encaminhamento[];
+  /** Inscrições abertas pelo sindicato que alcançam esta pessoa. */
+  inscricoes?: Convite[];
   aviso: string;
+}
+
+/** O convite: o sindicato abriu inscrição para uma tese ou ação, com um
+ *  escritório e uma data limite, e ela alcança esta pessoa. */
+export interface Convite {
+  id: string;
+  rotulo: string;
+  trilha: string;
+  /** O NOME do escritório. */
+  escritorio: string;
+  /** AAAA-MM-DD: o último dia para se inscrever. */
+  ate: string;
+  aberta: boolean;
+  inscrito: boolean;
+  /** `true` só quando o veredicto da pessoa é PODE. Falso é "pode ser o seu
+   *  caso" — a tela não afirma mais do que isto. */
+  enquadra: boolean;
+  /** O que depende dela mandar. */
+  falta: string[];
+}
+
+/** Entra numa inscrição aberta, ou sai dela. */
+export async function inscrever(token: string, chamada: string, sair = false): Promise<void> {
+  const r = await fetch(`${BASE}/api/inscricao`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ chamada, sair }),
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    throw new ErroDoServidor(d?.detail?.erro ?? "não foi possível registrar", r.status);
+  }
+}
+
+/** "20/12/2026", de "2026-12-20". */
+export function diaDito(iso: string): string {
+  const [a, m, d] = iso.split("-");
+  return a && m && d ? `${d}/${m}/${a}` : iso;
 }
 
 /** O caso de um filiado, encaminhado pelo sindicato a um escritório. */
@@ -914,6 +954,7 @@ export async function minhasAcoes(token: string): Promise<MinhasAcoes> {
     acoes: corpo.acoes ?? [],
     oportunidades: corpo.oportunidades ?? [],
     pendencias: corpo.pendencias ?? [],
+    inscricoes: Array.isArray(corpo.inscricoes) ? corpo.inscricoes : [],
     aviso: corpo.aviso ?? "",
   };
 }
@@ -1734,3 +1775,37 @@ export async function sugerirLeitura(
     return null;
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// A INSCRIÇÃO COM DATA LIMITE, para o sindicato.
+
+export interface InscricaoAberta {
+  id: string;
+  referencia: string;
+  rotulo: string;
+  trilha: string;
+  ate: string;
+  escritorio: { id: string; nome: string };
+  aberta: boolean;
+  encerrada: boolean;
+  inscritos: number;
+  /** Quantos da base a tese ou ação alcança. */
+  podem: number;
+}
+
+export interface VisaoDasInscricoes {
+  chamadas: InscricaoAberta[];
+  opcoes: { referencia: string; rotulo: string; trilha: string }[];
+  escritorios: { id: string; nome: string }[];
+}
+
+export const verInscricoes = (apelido: string, token: string) =>
+  comSessao<VisaoDasInscricoes>(
+    `${ent(apelido)}/chamadas`, token, "não foi possível abrir as inscrições",
+  );
+
+export const manterInscricoes = (apelido: string, token: string, corpo: Record<string, unknown>) =>
+  comSessao<{ id: string; ate: string; encerrada: boolean }>(
+    `${ent(apelido)}/chamadas`, token, "não foi possível gravar", corpo,
+  );

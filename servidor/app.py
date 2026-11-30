@@ -67,6 +67,7 @@ from . import (
     documentos,
     acesso,
     banco,
+    chamadas,
     acompanhamento,
     completude,
     deposito,
@@ -1895,6 +1896,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "acoes": [],
             "oportunidades": [],
             "pendencias": _pendencias_vazias(),
+            # OS CONVITES: inscrição aberta pelo sindicato para uma tese ou
+            # ação que alcança esta pessoa — tenha ela se cadastrado ou não.
+            "inscricoes": _convites_do_filiado(ent, sessao),
         }
 
         if not linhas:
@@ -2993,7 +2997,183 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         catalogo = entendimentos.do_ambiente(
             tuple(ent.categorias), cfg.ambiente_do_catalogo
         )
-        return {a.id: a.rotulo for a in catalogo.acoes}
+        # E AS INSCRIÇÕES: quem se inscreve para um TEMA vira caso do
+        # escritório por aquele tema, que não é ação coletiva do catálogo.
+        return {**{c.referencia: c.rotulo
+                   for c in chamadas.todas(ent.pasta(cfg.raiz))},
+                **{a.id: a.rotulo for a in catalogo.acoes}}
+
+    # --------------------------------------- a inscrição com data limite
+    #
+    # O SINDICATO ABRE, O FILIADO ESCOLHE (`servidor/chamadas.py`). O convite
+    # só aparece para quem a tese ou ação ALCANÇA — quem o motor não põe
+    # fora dela —, e diz "você se enquadra" SÓ quando o veredicto da pessoa
+    # é PODE. Na dúvida diz "pode ser o seu caso": a dúvida não vira
+    # promessa só porque há um prazo correndo.
+
+    def _opcoes_de_inscricao(ent: entidades.Entidade) -> dict[str, dict]:
+        """referência -> {trilha, rotulo}: para o quê se pode abrir. Do
+        catálogo que ESTE sindicato contratou, nunca do que a tela mandar."""
+        catalogo = entendimentos.do_ambiente(
+            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        return {t.id: {"referencia": t.id, "rotulo": t.rotulo,
+                       "trilha": "executar" if t.tipo == "acao" else "ajuizar"}
+                for t in teses.do_catalogo(catalogo)}
+
+    def _oportunidades_de(ent: entidades.Entidade, cpf: str) -> list:
+        """O que o motor diz DESTA pessoa, pela base — cadastrada ou não.
+        É a mesma avaliação do painel, para uma pessoa só."""
+        raiz_, url, ambiente = _onde_esta_a_base()
+        registros = (banco.base(url, ent.apelido, cpfs=[cpf]) if url
+                     else [r for r in deposito.ler_diario(ent.pasta(raiz_))
+                           if isinstance(r.get("linha"), dict)
+                           and conta.so_digitos(r["linha"].get("cpf") or "")
+                           == cpf])
+        lidos = ({cpf: _fatos_lidos_do_cpf(ent, cpf)} if url else None)
+        pessoas = retrato_da_base.avaliar(raiz_, ambiente, ent, registros,
+                                          lidos)
+        return list(pessoas[0].oportunidades) if pessoas else []
+
+    def _convites_do_filiado(ent: entidades.Entidade, sessao) -> list[dict]:
+        pasta = ent.pasta(cfg.raiz)
+        todas_ = chamadas.todas(pasta)
+        if not todas_:
+            return []
+        cpf = _cpf_da_sessao(ent, sessao)
+        if not cpf:
+            return []
+        dele = chamadas.de_cpf(pasta, cpf)
+        hoje = chamadas._hoje()
+        # Só avalia a pessoa se há convite que possa interessar.
+        vivas = [c for c in todas_ if c.aberta_em(hoje) or c.id in dele]
+        if not vivas:
+            return []
+        por_ref = {(o.trilha, o.referencia): o
+                   for o in _oportunidades_de(ent, cpf)}
+        nomes = {e.id: e.nome for e in escritorios.cadastrados(pasta)}
+        convites = []
+        for c in vivas:
+            o = por_ref.get((c.trilha, c.referencia))
+            inscrito = c.id in dele
+            # QUEM O MOTOR PÕE FORA não é convidado. (Quem já se inscreveu
+            # continua vendo, para poder sair.)
+            if not inscrito and (o is None or o.veredicto == motor.NAO_PODE):
+                continue
+            convites.append({
+                "id": c.id, "rotulo": c.rotulo, "trilha": c.trilha,
+                "escritorio": nomes.get(c.escritorio, "um escritório parceiro"),
+                "ate": c.ate, "aberta": c.aberta_em(hoje),
+                "inscrito": inscrito,
+                "enquadra": bool(o is not None and o.veredicto == motor.PODE),
+                # O QUE DEPENDE DELA para a resposta sair — é o que mandar
+                # até o prazo.
+                "falta": ([f.o_que for f in o.falta
+                           if f.quem == pendencia.VOCE] if o else []),
+            })
+        return convites
+
+    @app.post("/api/inscricao")
+    def inscrever_se(pedido: Request,
+                     corpo: dict = Body(default_factory=dict)) -> dict:
+        """O filiado entra numa inscrição aberta — ou sai dela.
+
+        NÃO ACEITA CPF: inscreve quem abriu a sessão. E é AQUI que a pessoa
+        autoriza o escritório a ver os documentos dela: quem se inscreve
+        vira caso daquele escritório, por aquela tese.
+        """
+        sessao = _sessao_de(pedido)
+        ent = _entidade(sessao.entidade)
+        pasta = ent.pasta(cfg.raiz)
+        cpf = _cpf_da_sessao(ent, sessao)
+        ident = str(corpo.get("chamada") or "")
+        c = chamadas.por_id(pasta, ident) if cpf else None
+        if c is None:
+            raise _problema(422, "esta inscrição não existe")
+        _auditar(ent, "inscricao", quem_hash=sessao.cpf_hash,
+                 alvo_hash=sessao.cpf_hash)
+        base_de = lambda: ingestao.cpfs_da_base(  # noqa: E731
+            cfg.banco_url if cfg.tem_banco else "", ent.apelido, pasta)
+        try:
+            if corpo.get("sair") is True:
+                if chamadas.sair(pasta, ident, cpf):
+                    escritorios.desfazer(pasta, cpf, c.referencia,
+                                         quem=sessao.cpf_hash)
+                return {"inscrito": False}
+            o = next((x for x in _oportunidades_de(ent, cpf)
+                      if (x.trilha, x.referencia) == (c.trilha, c.referencia)),
+                     None)
+            if o is None or o.veredicto == motor.NAO_PODE:
+                raise _problema(422, "esta inscrição não é para o seu caso")
+            chamadas.inscrever(pasta, ident, cpf, base_de=base_de)
+            escritorios.encaminhar(pasta, {cpf}, acao=c.referencia,
+                                   escritorio=c.escritorio, base_de=base_de,
+                                   quem=sessao.cpf_hash)
+        except (chamadas.Recusada, escritorios.Recusado) as e:
+            raise _problema(422, str(e)) from None
+        return {"inscrito": True}
+
+    @app.get("/api/entidade/{apelido}/chamadas")
+    def ver_inscricoes(apelido: str, pedido: Request) -> dict:
+        """Para o SINDICATO: as inscrições abertas e encerradas, quantos se
+        inscreveram e quantos cada uma alcança. Só contagens."""
+        ent = _gestor_de(apelido, pedido)
+        _auditar(ent, "ver_inscricoes", quem_hash=_sessao_de(pedido).cpf_hash)
+        pasta = ent.pasta(cfg.raiz)
+        todas_ = chamadas.todas(pasta)
+        alcance = _retrato_da_base(ent)["alcance"] if todas_ else {}
+        hoje = chamadas._hoje()
+        cadastro_deles = escritorios.cadastrados(pasta)
+        nomes = {e.id: e.nome for e in cadastro_deles}
+        return {
+            "chamadas": [{
+                "id": c.id, "referencia": c.referencia, "rotulo": c.rotulo,
+                "trilha": c.trilha, "ate": c.ate,
+                "escritorio": {"id": c.escritorio,
+                               "nome": nomes.get(c.escritorio, "(retirado)")},
+                "aberta": c.aberta_em(hoje), "encerrada": c.encerrada,
+                "inscritos": len(chamadas.inscritos(pasta, c.id)),
+                "podem": alcance.get(c.referencia, 0),
+            } for c in reversed(todas_)],
+            "opcoes": list(_opcoes_de_inscricao(ent).values()),
+            "escritorios": [{"id": e.id, "nome": e.nome}
+                            for e in cadastro_deles],
+        }
+
+    @app.post("/api/entidade/{apelido}/chamadas")
+    def manter_inscricoes(apelido: str, pedido: Request,
+                          corpo: dict = Body(default_factory=dict)) -> dict:
+        ent = _gestor_de(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        pasta = ent.pasta(cfg.raiz)
+        ato = str(corpo.get("ato") or "")
+        ident = str(corpo.get("id") or "")
+        _auditar(ent, f"inscricoes_{ato}"[:40], quem_hash=quem)
+        try:
+            if ato == "abrir":
+                # TRILHA E RÓTULO SAEM DO CATÁLOGO, pela referência — a tela
+                # não escolhe o texto que o filiado vai ler.
+                opcao = _opcoes_de_inscricao(ent).get(
+                    str(corpo.get("referencia") or ""))
+                if opcao is None:
+                    raise _problema(422, "isto não está entre as teses e "
+                                         "ações deste sindicato")
+                c = chamadas.abrir(
+                    pasta, referencia=opcao["referencia"],
+                    trilha=opcao["trilha"], rotulo=opcao["rotulo"],
+                    escritorio=str(corpo.get("escritorio") or ""),
+                    ate=str(corpo.get("ate") or ""), quem=quem)
+                log.info("inscrição aberta ent=%s ref=%s ate=%s",
+                         ent.apelido, c.referencia, c.ate)
+            elif ato == "prorrogar":
+                c = chamadas.prorrogar(pasta, ident,
+                                       str(corpo.get("ate") or ""))
+            elif ato == "encerrar":
+                c = chamadas.encerrar(pasta, ident)
+            else:
+                raise _problema(422, "pedido que não existe")
+        except chamadas.Recusada as e:
+            raise _problema(422, str(e)) from None
+        return {"id": c.id, "ate": c.ate, "encerrada": c.encerrada}
 
     @app.get("/api/entidade/{apelido}/escritorios")
     def ver_escritorios(apelido: str, pedido: Request) -> dict:
