@@ -4569,6 +4569,19 @@ def teste_dominio_confiado_por_quem_opera_libera():
     r = _ferramenta_de_trocas(raiz, entidade, "listar")
     checa("reparticao.invalid" in r.stdout and "domínio" in r.stdout,
           f"listar não mostra o domínio que segurou: {r.stdout}")
+    # O AVISO A QUEM OPERA DIZ QUAL DOMÍNIO E O COMANDO (30/11/2026): com
+    # milhares segurados pelo domínio do órgão, "há entradas seguradas"
+    # manda a pessoa caçar o motivo. O domínio de muita gente não é dado de
+    # ninguém; CPF e e-mail continuam fora.
+    from servidor import trocas
+
+    assunto, corpo = trocas.mensagem_para_quem_opera(
+        ent.pasta(raiz), apelido=entidade, nome="S", raiz=raiz)
+    checa(f"reparticao.invalid: {limite + 2 - limite}" in corpo
+          or "reparticao.invalid" in corpo, f"o aviso não diz o domínio: {corpo}")
+    checa("confiar reparticao.invalid" in corpo, f"o aviso não traz o comando: {corpo}")
+    checa("balcao@" not in corpo and not any(c in corpo for c, _n, _e in muitas + dupla),
+          "o aviso a quem opera levou e-mail ou CPF de filiado")
     r = _ferramenta_de_trocas(raiz, entidade, "confiar", "reparticao.invalid")
     checa(r.returncode == 0 and str(limite + 2) in r.stdout,
           f"confiar no domínio falhou: {r.stdout} {r.stderr}")

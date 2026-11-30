@@ -1052,6 +1052,56 @@ def teste_o_retrato_lento_e_servido_com_a_hora_enquanto_se_refaz():
     print("  ok     lento: serve com atraso e refaz por trás; rápido e exato: na hora")
 
 
+def teste_a_conferencia_de_producao_acusa_o_que_esta_aberto():
+    """`ferramentas/conferir_producao.py` é o que diz "pode entrar o
+    primeiro sindicato". Uma conferência que aprova tudo não confere nada:
+    ela tem de PASSAR num servidor fechado, FALHAR quando uma rota responde
+    sem sessão, e nunca chamar de aprovado o que não pôde conferir."""
+    secao("a conferência de produção")
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "conferir_producao", RAIZ / "ferramentas" / "conferir_producao.py")
+    conf = importlib.util.module_from_spec(spec); spec.loader.exec_module(conf)
+
+    c = Cenario()
+    def pedir(metodo, caminho, cabecalhos=None, corpo=None, formulario=False):
+        if formulario:
+            r = c.cliente.request(metodo, caminho, content=conf.FORMULARIO, headers={
+                **(cabecalhos or {}),
+                "Content-Type": f"multipart/form-data; boundary={conf._BORDA}"})
+        else:
+            r = c.cliente.request(metodo, caminho, headers=cabecalhos or {},
+                                  json=corpo if corpo is not None else None)
+        return r.status_code, {k.lower(): v for k, v in r.headers.items()}, r.text
+
+    rotas = conf.rotas_do_codigo()
+    checa(len(rotas) >= 40 and ("POST", "/api/cadastro") in rotas,
+          f"a lista de rotas não saiu do código: {len(rotas)}")
+    checa(set(conf.PUBLICAS) - {"/saude"} <= {c_ for _, c_ in rotas},
+          f"rota 'pública' que não existe mais: "
+          f"{set(conf.PUBLICAS) - {'/saude'} - {c_ for _, c_ in rotas}}")
+    r = {o: (s_, d) for s_, o, d in conf.conferir(pedir, rotas=rotas)}
+    das_rotas = [k for k in r if "rotas que exigem sessão" in k][0]
+    checa(r[das_rotas][0] == "PASSOU", f"servidor fechado e a conferência acusou: {r[das_rotas]}")
+    # Este servidor de teste está em ENSAIO: a conferência tem de dizer.
+    checa(r["fora do modo ensaio"][0] == "FALHOU", "aprovou um servidor em modo ensaio")
+    checa(r["http é levado para https"][0] == "NAO_CONFERIDO"
+          and all(v[0] == "NAO_CONFERIDO" for k, v in r.items() if "origem" in k),
+          "chamou de aprovado o que não conferiu")
+
+    # UMA ROTA ABERTA: responde 200 a quem não tem sessão.
+    def com_furo(metodo, caminho, *a, **k):
+        if caminho.endswith("/pessoas"):
+            return 200, {}, "{}"
+        return pedir(metodo, caminho, *a, **k)
+    r = {o: (s_, d) for s_, o, d in conf.conferir(com_furo, rotas=rotas)}
+    das_rotas = [k for k in r if "rotas que exigem sessão" in k][0]
+    checa(r[das_rotas][0] == "FALHOU" and "/pessoas" in r[das_rotas][1],
+          f"uma rota aberta passou pela conferência: {r[das_rotas]}")
+    print("  ok     fechado passa; rota aberta e modo ensaio são acusados; dúvida não aprova")
+
+
 def teste_as_telas_do_filiado_nao_releem_a_base_inteira():
     """TESTE DE CARGA DE 29/11/2026. Com 40 mil filiados, pedir o código de
     acesso relia a lista inteira de filiados (0,2 s), e cada tela do filiado
@@ -1153,6 +1203,7 @@ TESTES = [
     teste_o_envio_nao_rele_o_diario_inteiro_a_cada_cadastro,
     teste_o_retrato_so_vale_enquanto_nada_mudou,
     teste_as_telas_do_filiado_nao_releem_a_base_inteira,
+    teste_a_conferencia_de_producao_acusa_o_que_esta_aberto,
     teste_o_retrato_lento_e_servido_com_a_hora_enquanto_se_refaz,
 ]
 

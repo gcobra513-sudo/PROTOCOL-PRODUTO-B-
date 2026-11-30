@@ -281,7 +281,33 @@ def mensagem_para_quem_opera(pasta_entidade: pathlib.Path, *, apelido: str,
     if entradas:
         linhas.append(f"  {entradas} entrada(s) nova(s) segurada(s): e-mail "
                       f"que outra pessoa usa, ou domínio concentrado")
+    # QUAL DOMÍNIO, E O COMANDO. Com milhares segurados pelo domínio do
+    # órgão, "há entradas seguradas" manda quem opera caçar o motivo. O
+    # nome de um domínio com muita gente não é dado de ninguém — só entra
+    # aqui o que passou do limite, que é justamente por que foi segurado.
+    concentrados: dict[str, int] = {}
+    for p in pendentes.values():
+        if not p.get("de") and p.get("motivo") == DOMINIO:
+            alvo = rol.dominio_registravel(str(p.get("para", "")))
+            concentrados[alvo] = concentrados.get(alvo, 0) + 1
+    if concentrados:
+        linhas += ["", "Seguradas pelo domínio (muita gente no mesmo):"]
+        for alvo, quantas in sorted(concentrados.items(),
+                                    key=lambda par: (-par[1], par[0]))[:10]:
+            linhas.append(f"  {alvo}: {quantas}")
+        linhas += [
+            "",
+            "Se o domínio é do órgão ou da cooperativa deste sindicato, "
+            "confie nele UMA vez e todas entram:",
+            "",
+        ]
+        for alvo, _ in sorted(concentrados.items(),
+                              key=lambda par: (-par[1], par[0]))[:3]:
+            linhas.append(
+                f"  python3 ferramentas/trocas_de_email.py --raiz {raiz} "
+                f"--entidade {apelido} confiar {alvo}")
     if desde:
+        linhas.append("")
         linhas.append(f"O mais antigo espera desde {desde}.")
     linhas += [
         "",

@@ -215,6 +215,42 @@ def teste_criar_poe_o_sindicato_de_pe():
     print("  ok     cria, nomeia o gestor, e diz por onde ele entra")
 
 
+def teste_criar_ja_confia_o_dominio_do_orgao():
+    """30/11/2026. O teste de carga mostrou o que acontece com um sindicato
+    de verdade: milhares de filiados com o e-mail do órgão, e a primeira
+    planilha segurando todos menos três. Quem opera já sabe o domínio do
+    órgão quando cria o sindicato — e diz ali."""
+    from servidor import trocas
+
+    raiz = raiz_nova()
+    codigo, disse = rodar(raiz, "criar", "demo-orgao", "Sindicato do Órgão (Exemplo)",
+                          "--categoria", CATEGORIA,
+                          "--gestor", f"{G1}=gestor@exemplo.invalid",
+                          "--dominio", "Intranet.Orgao-Exemplo.gov.br",
+                          "--dominio", "outro-exemplo.invalid")
+    checa(codigo == 0, f"saiu {codigo}: {disse}")
+    pasta = entidades.Cadastro(raiz).resolver("demo-orgao").pasta(raiz)
+    checa(trocas.dominios_confiados(pasta)
+          == {"orgao-exemplo.gov.br", "outro-exemplo.invalid"},
+          f"domínios confiados: {trocas.dominios_confiados(pasta)}")
+    checa("orgao-exemplo.gov.br" in disse, f"não disse em que domínio confiou: {disse}")
+    # Domínio que não é domínio: NADA é criado (tudo ou nada).
+    codigo, disse = rodar(raiz, "criar", "demo-torto", "Torto (Exemplo)",
+                          "--categoria", CATEGORIA,
+                          "--gestor", f"{G1}=gestor@exemplo.invalid",
+                          "--dominio", "isto nao e dominio")
+    checa(codigo != 0 and not existe(raiz, "demo-torto"),
+          f"criou o sindicato com domínio inválido: {codigo} {disse}")
+    # Provedor comum não precisa (e confiar nele não quer dizer nada).
+    codigo, disse = rodar(raiz, "criar", "demo-gmail", "Gmail (Exemplo)",
+                          "--categoria", CATEGORIA,
+                          "--gestor", f"{G1}=gestor@exemplo.invalid",
+                          "--dominio", "gmail.com")
+    checa(codigo != 0 and not existe(raiz, "demo-gmail"),
+          f"aceitou 'confiar' num provedor comum: {disse}")
+    print("  ok     o domínio do órgão é confiado na criação")
+
+
 def teste_criar_e_tudo_ou_nada():
     """Uma letra trocada no slug da categoria derruba TODA rota daquele
     sindicato (`carregar_categorias` falha alto, de propósito). E um gestor
@@ -383,6 +419,7 @@ TESTES.extend([
     teste_nomear_preserva_o_arquivo_que_o_sindicato_mandou,
     teste_destituir_tira_so_de_gestor,
     teste_criar_poe_o_sindicato_de_pe,
+    teste_criar_ja_confia_o_dominio_do_orgao,
     teste_criar_e_tudo_ou_nada,
     teste_criar_o_que_ja_existe_nao_mexe_no_primeiro,
     teste_a_ferramenta_diz_se_e_demonstracao_ou_de_verdade,
