@@ -17,6 +17,7 @@ import { useState } from "react";
 
 import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
 import { problemasDaSenha, SENHA_MINIMA } from "../lib/conta";
+import * as armazenamento from "../lib/armazenamento";
 import * as api from "../lib/envio";
 import { ehImagemAceita, fotoParaPdf } from "../lib/foto";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
@@ -201,6 +202,8 @@ export function Entrada({
             onClick={() =>
               void fazer(async () => {
                 const s = await api.entrarNaConta(entidade, cpf, senha, lembrar);
+                if (lembrar) armazenamento.lembrarAparelho(cpf);
+                else armazenamento.esquecerAparelho();
                 onToken(s.token, cpf);
               }, "não foi possível entrar")
             }

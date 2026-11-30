@@ -1235,7 +1235,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             max_age=acesso.DIAS_DA_LEMBRANCA * 24 * 3600)
 
     @app.post("/api/conta/retomar")
-    def retomar_a_conta(pedido: Request) -> JSONResponse:
+    def retomar_a_conta(pedido: Request,
+                        corpo: dict = Body(default_factory=dict)
+                        ) -> JSONResponse:
         """O aparelho em que a pessoa marcou "continuar conectado" abre uma
         sessão nova, sem senha — UMA por lembrança, que é trocada aqui.
 
@@ -1252,7 +1254,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         lembranca = pedido.cookies.get(COOKIE_DA_LEMBRANCA) or ""
         # PEDIDO DE OUTRO SITE não retoma nada. O SameSite já não mandaria
         # o cookie; isto é a segunda tranca, para navegador antigo.
-        if (not lembranca or pedido.headers.get("sec-fetch-site", "same-origin")
+        # O CPF VEM DO APARELHO, que o guardou quando a pessoa marcou a
+        # caixa — a lembrança, como a sessão, só tem o marcador dele. Os
+        # dois têm de bater: o cookie sozinho não diz de quem é.
+        cpf = validacao.so_digitos(str(corpo.get("cpf") or ""))
+        if (not lembranca or not validacao.cpf_valido(cpf)
+                or pedido.headers.get("sec-fetch-site", "same-origin")
                 not in ("same-origin", "none")):
             return recusa
         try:
@@ -1263,9 +1270,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             ent = _entidade(sessao.entidade)
             estado = contas.estado_pelo_marcador(sessao.entidade,
                                                  sessao.cpf_hash)
-            cpf = _cpf_da_sessao(ent, sessao)
             vale = (estado is not None and estado[0] == sessao.conta_serie
-                    and bool(cpf) and _da_base(ent, cpf))
+                    and portao.confere_com(sessao, cpf)
+                    and _da_base(ent, cpf))
         except HTTPException:
             vale = False
         if not vale:
@@ -1276,10 +1283,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _auditar(ent, "retomar_conta", quem_hash=sessao.cpf_hash)
         resposta = JSONResponse({"token": token, "entidade": ent.apelido,
                                  "nome": ent.nome,
-                                 "verificada": bool(estado[1]),
-                                 # O CPF DELA, para ELA: a tela guarda o
-                                 # rascunho pelo CPF de quem entrou.
-                                 "cpf": validacao.so_digitos(cpf)})
+                                 "verificada": bool(estado[1])})
         _por_a_lembranca(resposta, nova)
         return resposta
 

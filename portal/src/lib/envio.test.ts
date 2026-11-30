@@ -224,16 +224,16 @@ describe("continuar conectado: retomar a conta", () => {
       chamadas += 1;
       await new Promise((r) => setTimeout(r, 5));
       return new Response(
-        JSON.stringify({ token: "t", entidade: "demo", nome: "S", verificada: true, cpf: "11144477735" }),
+        JSON.stringify({ token: "t", entidade: "demo", nome: "S", verificada: true }),
         { status: 200 },
       );
     }) as typeof fetch;
     try {
-      const [a, b] = await Promise.all([retomarConta(), retomarConta()]);
+      const [a, b] = await Promise.all([retomarConta("11144477735"), retomarConta("11144477735")]);
       expect(chamadas).toBe(1);
       expect(a).toEqual(b);
-      expect(a.cpf).toBe("11144477735");
-      await retomarConta();
+      expect(a.token).toBe("t");
+      await retomarConta("11144477735");
       expect(chamadas).toBe(2);
     } finally {
       globalThis.fetch = original;

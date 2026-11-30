@@ -149,3 +149,33 @@ export function disponivel(): boolean {
     return false;
   }
 }
+
+// "CONTINUAR CONECTADO NESTE APARELHO". O que abre a sessão é um cookie que
+// esta página não lê; aqui fica só DE QUEM ele é — o CPF, que o servidor
+// confere contra a lembrança. Sem o cookie, o CPF sozinho não abre nada.
+const CHAVE_DO_APARELHO = "sindilote.portal.aparelho.v1";
+
+export function lembrarAparelho(cpf: string): void {
+  try {
+    localStorage.setItem(CHAVE_DO_APARELHO, soDigitos(cpf));
+  } catch {
+    // Sem onde guardar, a pessoa só entra com a senha — como antes.
+  }
+}
+
+export function aparelhoLembrado(): string {
+  try {
+    const cpf = localStorage.getItem(CHAVE_DO_APARELHO) ?? "";
+    return /^\d{11}$/.test(cpf) ? cpf : "";
+  } catch {
+    return "";
+  }
+}
+
+export function esquecerAparelho(): void {
+  try {
+    localStorage.removeItem(CHAVE_DO_APARELHO);
+  } catch {
+    // nada a esquecer
+  }
+}

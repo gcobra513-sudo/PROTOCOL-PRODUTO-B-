@@ -778,13 +778,14 @@ def continuar_conectado_neste_aparelho():
     criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
     entrar = {"entidade": entidade, "cpf": COM_EMAIL, "senha": BOA}
     COOKIE = "protocol_lembrar"
+    DONO = COM_EMAIL
 
     # SEM MARCAR, nada fica no aparelho — e não há o que retomar.
     cliente.cookies.clear()
     r = cliente.post("/api/conta/entrar", json=entrar)
     checa(r.status_code == 200 and COOKIE not in r.headers.get("set-cookie", ""),
           f"entrou sem marcar e ganhou lembrança: {r.headers.get('set-cookie')}")
-    checa(cliente.post("/api/conta/retomar").status_code == 401, "retomou sem lembrança")
+    checa(cliente.post("/api/conta/retomar", json={"cpf": DONO}).status_code == 401, "retomou sem lembrança")
 
     # MARCANDO: o cookie é HttpOnly, SameSite=Strict, e não é o token.
     r = cliente.post("/api/conta/entrar", json={**entrar, "lembrar": True})
@@ -797,11 +798,11 @@ def continuar_conectado_neste_aparelho():
           "a lembrança veio no corpo, ou é o próprio token da sessão")
 
     # RETOMAR: uma sessão nova, da MESMA conta, e a lembrança é TROCADA.
-    v = cliente.post("/api/conta/retomar")
+    v = cliente.post("/api/conta/retomar", json={"cpf": DONO})
     checa(v.status_code == 200 and v.json().get("token") and v.json()["token"] != r.json()["token"]
           and v.json().get("entidade") == entidade and v.json().get("verificada") is True
-          # O CPF DELA volta para ELA: a tela precisa dele para o rascunho.
-          and v.json().get("cpf") == COM_EMAIL,
+          # O CPF NÃO VOLTA: quem o diz é o aparelho, e o servidor confere.
+          and "cpf" not in v.json(),
           f"retomar: {v.status_code} {v.text[:200]}")
     checa(cliente.get("/api/conta/estado", headers=H(v.json()["token"])).status_code == 200,
           "a sessão retomada não vale")
@@ -810,26 +811,35 @@ def continuar_conectado_neste_aparelho():
     # A LEMBRANÇA USADA NÃO VALE DE NOVO: quem a copiou não entra depois.
     outro = TestClient(cliente.app)
     _por_lembranca(outro, primeira)
-    recusada = outro.post("/api/conta/retomar")
+    recusada = outro.post("/api/conta/retomar", json={"cpf": DONO})
     checa(recusada.status_code == 401, "A LEMBRANÇA JÁ USADA VALEU DE NOVO")
     # A RECUSA NÃO MEXE NO COOKIE: duas abas retomando juntas, a que perde
     # não pode apagar a lembrança nova que a outra acabou de receber.
     checa("protocol_lembrar" not in recusada.headers.get("set-cookie", ""),
           "a recusa apagou o cookie, e apagaria o da aba que deu certo")
+    # A LEMBRANÇA SEM O CPF DO DONO não abre nada — e é gasta na tentativa.
+    _por_lembranca(cliente, segunda)
+    checa(cliente.post("/api/conta/retomar", json={"cpf": SEM_EMAIL}).status_code == 401,
+          "RETOMOU COM O CPF DE OUTRA PESSOA")
+    checa(cliente.post("/api/conta/retomar", json={"cpf": DONO}).status_code == 401,
+          "a lembrança sobreviveu a uma tentativa com o CPF errado")
+    cliente.cookies.clear()
+    cliente.post("/api/conta/entrar", json={**entrar, "lembrar": True})
+    segunda = _lembranca_de(cliente)
     # PEDIDO VINDO DE OUTRO SITE é recusado, mesmo com o cookie.
     _por_lembranca(cliente, segunda)
-    x = cliente.post("/api/conta/retomar", headers={"Sec-Fetch-Site": "cross-site"})
+    x = cliente.post("/api/conta/retomar", json={"cpf": DONO}, headers={"Sec-Fetch-Site": "cross-site"})
     checa(x.status_code == 401, f"retomou a pedido de outro site: {x.status_code}")
 
     # SAIR apaga a lembrança no servidor e no aparelho.
     _por_lembranca(cliente, segunda)
-    v = cliente.post("/api/conta/retomar")
+    v = cliente.post("/api/conta/retomar", json={"cpf": DONO})
     terceira = _lembranca_de(cliente)
     s = cliente.post("/api/acesso/sair", headers=H(v.json()["token"]))
     checa(COOKIE in s.headers.get("set-cookie", "") and "max-age=0" in s.headers.get("set-cookie", "").lower(),
           f"sair não tirou a lembrança do aparelho: {s.headers.get('set-cookie')}")
     _por_lembranca(outro, terceira)
-    checa(outro.post("/api/conta/retomar").status_code == 401, "SAIU, E A LEMBRANÇA CONTINUOU VALENDO")
+    checa(outro.post("/api/conta/retomar", json={"cpf": DONO}).status_code == 401, "SAIU, E A LEMBRANÇA CONTINUOU VALENDO")
 
     # TROCAR A SENHA mata a lembrança: ela é da conta COM AQUELA SENHA.
     cliente.cookies.clear()
@@ -841,7 +851,7 @@ def continuar_conectado_neste_aparelho():
         "senha": "outra frase bem longa"})
     checa(t_.status_code == 200, f"trocar a senha: {t_.status_code} {t_.text[:150]}")
     _por_lembranca(cliente, guardada)
-    checa(cliente.post("/api/conta/retomar").status_code == 401,
+    checa(cliente.post("/api/conta/retomar", json={"cpf": DONO}).status_code == 401,
           "TROCOU A SENHA, E O APARELHO ANTIGO CONTINUOU ENTRANDO")
 
 
@@ -856,18 +866,23 @@ def a_lembranca_morre_com_o_apagamento_e_tem_validade():
         "entidade": entidade, "cpf": COM_EMAIL, "senha": BOA, "lembrar": True})
     portao = cliente.app.state.portao
     checa(portao.esquecer(entidade, COM_EMAIL) >= 1, "esquecer não achou nada da pessoa")
-    checa(cliente.post("/api/conta/retomar").status_code == 401,
+    checa(cliente.post("/api/conta/retomar", json={"cpf": COM_EMAIL}).status_code == 401,
           "A PESSOA FOI APAGADA E O APARELHO DELA CONTINUOU ENTRANDO")
     # VALIDADE: depois de DIAS_DA_LEMBRANCA sem uso, não vale.
     criar(cliente, entidade, SEM_EMAIL, "sem@exemplo.invalid")
     cliente.cookies.clear()
     cliente.post("/api/conta/entrar", json={
         "entidade": entidade, "cpf": SEM_EMAIL, "senha": BOA, "lembrar": True})
+    # QUEM CRIOU A PRÓPRIA CONTA E NÃO ESTÁ NA LISTA DE ACESSO DO SINDICATO
+    # também retoma (achado no navegador em 30/11/2026: era recusada).
+    v = cliente.post("/api/conta/retomar", json={"cpf": SEM_EMAIL})
+    checa(v.status_code == 200 and v.json().get("verificada") is False,
+          f"a conta não verificada, fora do rol, não retomou: {v.status_code} {v.text[:120]}")
     import datetime as dt
     original = acesso._agora
     acesso._agora = lambda: original() + dt.timedelta(days=acesso.DIAS_DA_LEMBRANCA, minutes=1)
     try:
-        checa(cliente.post("/api/conta/retomar").status_code == 401, "a lembrança não vence")
+        checa(cliente.post("/api/conta/retomar", json={"cpf": SEM_EMAIL}).status_code == 401, "a lembrança não vence")
     finally:
         acesso._agora = original
 

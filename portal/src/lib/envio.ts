@@ -183,14 +183,14 @@ export async function entrarNaConta(
  *  UM PEDIDO DE CADA VEZ: a lembrança vale uma vez e é trocada no uso. Dois
  *  pedidos juntos com a mesma — o relógio da tela parada e o aviso de
  *  sessão vencida, por exemplo — fariam o segundo ser recusado. */
-let retomando: Promise<SessaoDaConta & { entidade: string; cpf: string }> | null = null;
+let retomando: Promise<SessaoDaConta & { entidade: string }> | null = null;
 
-export function retomarConta(): Promise<SessaoDaConta & { entidade: string; cpf: string }> {
+export function retomarConta(cpf: string): Promise<SessaoDaConta & { entidade: string }> {
   if (!retomando) {
-    retomando = pedir("/api/conta/retomar", {})
+    retomando = pedir("/api/conta/retomar", { cpf })
       .then((d) => ({
         token: d.token as string, nome: d.nome ?? "", verificada: d.verificada === true,
-        entidade: d.entidade ?? "", cpf: d.cpf ?? "",
+        entidade: d.entidade ?? "",
       }))
       .finally(() => { retomando = null; });
   }

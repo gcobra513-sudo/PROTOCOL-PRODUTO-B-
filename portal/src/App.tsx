@@ -332,6 +332,10 @@ export function App() {
   const encerrar = useCallback(
     (aviso = "") => {
       if (token) void api.sair(token);
+      // SAIR POR ESCOLHA é sair do aparelho. A tela que se fechou sozinha
+      // (com aviso) não esquece: foi a retomada que falhou, talvez por
+      // falta de sinal, e a lembrança pode valer na próxima visita.
+      if (!aviso) armazenamento.esquecerAparelho();
       arquivos.esquecerTudo();
       setRascunho(RASCUNHO_VAZIO);
       setConhecido(null);
@@ -350,11 +354,14 @@ export function App() {
   // ou a tela fica parada (num celular, a aba fica aberta de um dia para o
   // outro). Sem lembrança, o servidor recusa e tudo segue como antes.
   const retomar = useCallback(async (): Promise<boolean> => {
+    // SEM APARELHO LEMBRADO, nem pergunta ao servidor.
+    const cpf = armazenamento.aparelhoLembrado();
+    if (!cpf) return false;
     try {
-      const s = await api.retomarConta();
+      const s = await api.retomarConta(cpf);
       // A lembrança é de UM sindicato; em outro, não vale nada.
-      if (!s.token || !s.cpf || s.entidade !== apelido) return false;
-      entrou(s.token, s.cpf);
+      if (!s.token || s.entidade !== apelido) return false;
+      entrou(s.token, cpf);
       return true;
     } catch {
       return false;
