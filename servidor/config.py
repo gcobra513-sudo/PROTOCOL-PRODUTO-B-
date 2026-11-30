@@ -277,11 +277,23 @@ def carregar(ambiente: dict[str, str] | None = None) -> Config:
     # São cinco, lidas em `cofre.py`: PROTOCOL_COFRE_ENDERECO,
     # PROTOCOL_COFRE_REGIAO, PROTOCOL_COFRE_BALDE, PROTOCOL_COFRE_CHAVE_ID e
     # PROTOCOL_COFRE_SEGREDO.
+    #
+    # E A CÓPIA DE SEGURANÇA deles, num SEGUNDO depósito, com as mesmas
+    # exigências: PROTOCOL_COPIA_ENDERECO, PROTOCOL_COPIA_REGIAO,
+    # PROTOCOL_COPIA_BALDE, PROTOCOL_COPIA_CHAVE_ID e PROTOCOL_COPIA_SEGREDO.
     from . import cofre as cofres
     try:
-        cofres.ajuste_do_ambiente(amb)
+        do_cofre = cofres.ajuste_do_ambiente(amb)
+        da_copia = cofres.ajuste_da_copia(amb)
+        cofres.conferir_que_sao_dois(do_cofre, da_copia)
     except cofres.AjusteRecusado as e:
         raise ConfiguracaoInvalida(str(e)) from None
+    if do_cofre is not None and da_copia is None and not modo_ensaio:
+        avisos.append(
+            "SEM CÓPIA DOS DOCUMENTOS: o depósito na nuvem está configurado "
+            "e a cópia de segurança (PROTOCOL_COPIA_ENDERECO e as outras quatro) não. A cópia diária "
+            "do banco não inclui os PDFs — se o depósito se perder, eles se "
+            "perdem.")
 
     banco_url = amb.get("PROTOCOL_DATABASE_URL", "").strip()
     if not banco_url:

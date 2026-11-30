@@ -78,7 +78,8 @@ def sem_pessoa(texto: str) -> str:
 #: porque fala do mesmo catálogo; no fim, porque é e-mail.
 # `tribunais` ANTES de `teses`: o aviso da manhã precisa da leitura do dia.
 TAREFAS = ("coletar", "avisar", "reavaliar", "pedidos", "parados",
-           "tribunais", "teses")
+           "tribunais", "teses",
+           "copia")
 
 #: A partir de quanto tempo sem uma execução BOA o trabalho conta como
 #: atrasado. Os trabalhos são diários: menos que 24h daria alarme falso a
@@ -347,6 +348,9 @@ def tarefas_padrao(cfg):
         "tribunais": _rodar("ler_tribunais.py", []),
         # O AVISO DA MANHÃ: novidade nos tribunais, uma vez por novidade.
         "teses": _rodar("avisar_teses.py", []),
+        # A CÓPIA DE SEGURANÇA DOS DOCUMENTOS, para o segundo depósito. A
+        # cópia diária do banco não inclui os PDFs.
+        "copia": _rodar("copiar_cofre.py", []),
     }
 
 

@@ -56,7 +56,8 @@ TETO_DO_TEXTO = 500
 
 
 def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
-              portao, email: str = "", guarda=None) -> list[str]:
+              portao, email: str = "", guarda=None,
+              copia=None) -> list[str]:
     """O que AINDA existe desta pessoa, em qualquer lugar.
 
     Vazio é a única prova aceitável de que o apagamento terminou, e é o que
@@ -197,6 +198,12 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
     for rotulo, quantos in sorted(
             (guarda or cofres.padrao(raiz)).contar(ent, digitos).items()):
         achados.append(f"{rotulo}: {quantos} arquivo(s) ({marca})")
+    # E A CÓPIA DE SEGURANÇA, se há: é mais um lugar com o documento.
+    copia = copia if copia is not None else cofres.copia(raiz)
+    if copia is not None:
+        for rotulo, quantos in sorted(copia.contar(ent, digitos).items()):
+            achados.append(
+                f"cópia de segurança, {rotulo}: {quantos} arquivo(s) ({marca})")
 
     # A ÁREA DE MONTAGEM, indexada por PROTOCOLO e não por CPF. Um envio que
     # caiu entre montar e trocar deixa a sentença ali. `depositar` escreve o
@@ -319,7 +326,8 @@ def se_ainda_esta(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str):
 
 
 def apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
-           motivo: str, pedido_por: str, portao, guarda=None) -> dict:
+           motivo: str, pedido_por: str, portao, guarda=None,
+           copia=None) -> dict:
     """Apaga esta pessoa de tudo, e CONFERE no fim — com a planilha parada.
 
     A trava é a mesma que `ingestao.gravar_planilha` segura: uma planilha
@@ -328,11 +336,13 @@ def apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
     """
     with deposito.travada(ent.pasta(raiz), deposito.TRAVA_DO_APAGAMENTO):
         return _apagar(url, ent, raiz, cpf, motivo=motivo,
-                       pedido_por=pedido_por, portao=portao, guarda=guarda)
+                       pedido_por=pedido_por, portao=portao, guarda=guarda,
+                       copia=copia)
 
 
 def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
-            motivo: str, pedido_por: str, portao, guarda=None) -> dict:
+            motivo: str, pedido_por: str, portao, guarda=None,
+            copia=None) -> dict:
     """O apagamento em si. Quem chama é `apagar`, com a trava tomada.
 
     A ORDEM É O DESENHO, e cada passo está onde está por um motivo:
@@ -405,6 +415,12 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
     # 4. Arquivos, róis, acervo e logs.
     guarda = guarda or cofres.padrao(raiz)
     arquivos = guarda.apagar(ent, digitos, protocolos)
+    # E NA CÓPIA DE SEGURANÇA. É o ÚNICO caminho que tira algo dela: a
+    # cópia não segue o principal quando ele perde arquivo, mas quem pediu
+    # para ser apagado não pode continuar guardado "por segurança".
+    copia = copia if copia is not None else cofres.copia(raiz)
+    if copia is not None:
+        arquivos += copia.apagar(ent, digitos, protocolos)
 
     saiu_do_rol = rol.remover(pasta, digitos)
     saiu_do_acervo = _remover_do_acervo(pasta, digitos)
@@ -439,7 +455,7 @@ def _apagar(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
         "logs": das_mensagens,
         "email_conhecido": bool(email),
         "vestigios": vestigios(url, ent, raiz, digitos, portao=portao,
-                               email=email, guarda=guarda),
+                               email=email, guarda=guarda, copia=copia),
     }
 
 

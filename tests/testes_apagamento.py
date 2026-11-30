@@ -1336,6 +1336,43 @@ def teste_a_medicao_nao_tem_ponto_cego():
     print("  ok     arquivo grande, cópia, emenda e recebimento órfão: vistos")
 
 
+def teste_o_apagamento_leva_a_copia_de_seguranca():
+    """30/11/2026. Os documentos passaram a ter cópia num segundo depósito,
+    que nunca apaga sozinho. Quem pediu para ser apagado não pode continuar
+    guardado "por segurança": o apagamento tira de lá, e a medição olha lá."""
+    secao("apagar: a cópia de segurança")
+    import boto3
+    from moto import mock_aws
+
+    from servidor import apagamento, cofre
+
+    ent, raiz = _entidade_em_disco("demo-copia")
+    cpf, vizinho = _cpf(778_001), _cpf(778_002)
+    portao = _portao_de_teste(raiz)
+    with mock_aws():
+        cliente = boto3.client("s3", region_name="sa-east-1")
+        for balde in ("principal", "copia"):
+            cliente.create_bucket(Bucket=balde, CreateBucketConfiguration={
+                "LocationConstraint": "sa-east-1"})
+        principal, copia = cofre.NoS3(cliente, "principal"), cofre.NoS3(cliente, "copia")
+        for quem in (cpf, vizinho):
+            principal.trocar(ent, quem, "p1", {"sentenca.pdf": b"x"})
+        cofre.espelhar(principal, copia, ent)
+
+        antes = apagamento.vestigios(URL, ent, raiz, cpf, portao=portao,
+                                     guarda=principal, copia=copia)
+        checa(any(v.startswith("cópia de segurança") for v in antes),
+              f"a medição não olha a cópia: {antes}")
+        saida = apagamento.apagar(URL, ent, raiz, cpf, motivo="pedido",
+                                  pedido_por="g", portao=portao,
+                                  guarda=principal, copia=copia)
+        checa(saida["vestigios"] == [] and copia.contar(ent, cpf) == {},
+              f"sobrou na cópia: {saida['vestigios']} {copia.contar(ent, cpf)}")
+        checa(copia.contar(ent, vizinho) == {"entrega": 1},
+              "o apagamento levou o documento do vizinho da cópia")
+    print("  ok     a cópia de segurança é medida e apagada, só a da pessoa")
+
+
 TESTES = [
     teste_o_tombstone_guarda_o_pedido_e_nunca_o_cpf,
     teste_o_tombstone_nao_atravessa_entidade,
@@ -1370,6 +1407,7 @@ TESTES = [
     teste_apagar_nao_destroi_recebimento_de_outra_ingestao,
     teste_a_redacao_nao_destroi_a_linha_truncada_de_terceiro,
     teste_a_medicao_nao_tem_ponto_cego,
+    teste_o_apagamento_leva_a_copia_de_seguranca,
 ]
 
 

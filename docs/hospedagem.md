@@ -177,7 +177,7 @@ São três lugares, e cada um tem a sua cópia:
 |---|---|---|
 | volume do Fly (`/dados`) | diário dos envios, rol, contas, sessões, histórico dos escritórios | fotografia diária, guardada 14 dias (`snapshot_retention` no `fly.toml`) |
 | banco (Supabase, São Paulo) | a projeção de consulta, os pedidos de apagamento | cópia diária do plano Pro |
-| cofre (Supabase Storage, São Paulo) | os PDFs | **não há cópia além do próprio depósito** — conferir o versionamento ao entrar em produção |
+| cofre (Supabase Storage, São Paulo) | os PDFs | cópia diária para um SEGUNDO depósito, se configurado (`PROTOCOL_COPIA_…`); sem ele, **não há cópia** — a do banco não inclui os PDFs, e o servidor avisa ao subir |
 
 Para voltar o volume a um dia anterior:
 
@@ -201,3 +201,10 @@ até 14 dias depois do apagamento: é o prazo a informar ao titular.
 Fly. Sem ele o volume restaurado não serve: os marcadores não casam, e o
 servidor se recusa a subir (`acesso.fixar_segredo`). Guardar o segredo num
 cofre de senhas, fora do Fly, é com quem opera.
+
+**A cópia dos PDFs** (`ferramentas/copiar_cofre.py`, todo dia pelo
+agendador) leva para o segundo depósito o que ele ainda não tem, e nunca
+apaga lá: se o principal perder arquivo, a cópia é o que sobra. Quem sai da
+cópia é quem pediu para ser apagado. O segundo depósito tem de ser no
+Brasil, cifrado, e em outro lugar — outro projeto, ou outro fornecedor que
+fale o padrão S3.
