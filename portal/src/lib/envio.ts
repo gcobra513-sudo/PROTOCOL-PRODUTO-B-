@@ -170,10 +170,31 @@ export async function confirmarConta(
 }
 
 export async function entrarNaConta(
-  entidade: string, cpf: string, senha: string,
+  entidade: string, cpf: string, senha: string, lembrar = false,
 ): Promise<SessaoDaConta> {
-  const d = await pedir("/api/conta/entrar", { entidade, cpf, senha });
+  const d = await pedir("/api/conta/entrar", { entidade, cpf, senha, ...(lembrar ? { lembrar: true } : {}) });
   return { token: d.token, nome: d.nome ?? "", verificada: d.verificada === true };
+}
+
+/** "CONTINUAR CONECTADO": o aparelho em que a pessoa marcou a caixa abre uma
+ *  sessão nova sem senha. A lembrança fica num cookie que esta página NÃO
+ *  LÊ, e só viaja quando o portal e o servidor estão no mesmo endereço.
+ *
+ *  UM PEDIDO DE CADA VEZ: a lembrança vale uma vez e é trocada no uso. Dois
+ *  pedidos juntos com a mesma — o relógio da tela parada e o aviso de
+ *  sessão vencida, por exemplo — fariam o segundo ser recusado. */
+let retomando: Promise<SessaoDaConta & { entidade: string }> | null = null;
+
+export function retomarConta(cpf: string): Promise<SessaoDaConta & { entidade: string }> {
+  if (!retomando) {
+    retomando = pedir("/api/conta/retomar", { cpf })
+      .then((d) => ({
+        token: d.token as string, nome: d.nome ?? "", verificada: d.verificada === true,
+        entidade: d.entidade ?? "",
+      }))
+      .finally(() => { retomando = null; });
+  }
+  return retomando;
 }
 
 export async function esqueciASenha(entidade: string, cpf: string): Promise<CodigoPedido> {
@@ -756,6 +777,8 @@ export interface Tese {
 }
 
 export interface NoTribunal {
+  /** O texto da tese como o tribunal publicou; vazio se ele não publicou. */
+  tese?: string;
   /** A palavra do tribunal ("Mérito Julgado", "Em Julgamento"…). */
   situacao: string;
   decidido: boolean;
@@ -807,6 +830,9 @@ export interface TemaNoRadar {
   casou: string[];
   /** O tribunal não deu a data: vale o dia em que a leitura viu. */
   data_da_leitura?: boolean;
+  /** O que ESTE escritório já disse do tema: "interessa", "nao_interessa"
+   *  ou "" (ainda não disse). */
+  marca?: string;
 }
 
 export interface VisaoUnicaDoEscritorio {
@@ -899,6 +925,12 @@ export const casosDoEscritorio = (apelido: string, token: string) =>
 export const visaoUnicaDoEscritorio = (token: string) =>
   comSessao<VisaoUnicaDoEscritorio>(
     "/api/escritorio/casos", token, "não foi possível abrir os casos",
+  );
+
+/** O escritório diz se um tema do radar interessa. "" desfaz. */
+export const triarRadar = (token: string, tribunal: string, numero: string, marca: string) =>
+  comSessao<{ marca: string }>(
+    "/api/escritorio/radar", token, "não foi possível registrar", { tribunal, numero, marca },
   );
 
 export const situarCaso = (

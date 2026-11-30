@@ -146,3 +146,16 @@ describe("o painel do escritório", () => {
     expect(linhas[2]?.startsWith("Sindicato B;JOSÉ")).toBe(true);
   });
 });
+
+describe("o radar depois da triagem", () => {
+  it("descartado sai da frente, e só conta o que ainda pede um olhar", async () => {
+    const { radarTriado } = await import("./escritorio");
+    const r = radarTriado([
+      { numero: "1", marca: "" }, { numero: "2", marca: "interessa" },
+      { numero: "3", marca: "nao_interessa" }, { numero: "4" },
+    ]);
+    expect(r.aVista.map((x) => x.numero)).toEqual(["1", "2", "4"]);
+    expect(r.descartados.map((x) => x.numero)).toEqual(["3"]);
+    expect(r.aOlhar).toBe(2);
+  });
+});

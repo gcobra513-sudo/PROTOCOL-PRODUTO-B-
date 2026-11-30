@@ -166,3 +166,14 @@ export function csvDosCasos(
   ].map((l, i) => (varios ? [i === 0 ? "Sindicato" : (casos[i - 1]?.sindicato ?? ""), ...l] : l));
   return "\uFEFF" + linhas.map((l) => l.map(celula).join(";")).join("\r\n") + "\r\n";
 }
+
+/** O radar, separado pelo que o escritório já disse: o que falta olhar (e o
+ *  que ele marcou como de interesse) fica à vista; o descartado, recolhido.
+ *  O número do início conta só o que ainda PEDE um olhar. */
+export function radarTriado<T extends { marca?: string }>(radar: T[]): {
+  aVista: T[]; descartados: T[]; aOlhar: number;
+} {
+  const descartados = radar.filter((r) => r.marca === "nao_interessa");
+  const aVista = radar.filter((r) => r.marca !== "nao_interessa");
+  return { aVista, descartados, aOlhar: aVista.filter((r) => !r.marca).length };
+}

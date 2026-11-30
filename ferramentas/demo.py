@@ -360,8 +360,14 @@ def semear(api: str, url: str, raiz: pathlib.Path) -> list[tuple[str, str]]:
         cadastrar(i, contrib)
     for i in (4, 10, 14, 15, 16):
         cadastrar(i, titulo, ja_executou="nao", tem_acao_propria="nao")
-    for i in (18, 19, 20):      # documento que é só imagem: fica para conferir
+    for i in (19, 20):          # documento que é só imagem: fica para conferir
         cadastrar(i, {**contrib, "sentenca.pdf": te._so_imagem()})
+    # E UM DIGITALIZADO QUE DÁ PARA LER: a página é a foto de um texto. É
+    # nele que a sugestão da máquina aparece na fila de leitura — os outros
+    # dois são imagem sem letra nenhuma, e a máquina não tem o que sugerir.
+    import testes_documentos as td
+
+    cadastrar(18, {**contrib, "sentenca.pdf": td.pdf_digitalizado(te.SENTENCA)})
     cadastrar(21, contrib, quer_aviso="sim")
 
     # O ROL DE SUBSTITUÍDOS DA AÇÃO FICTÍCIA, enviado pelo gestor como um

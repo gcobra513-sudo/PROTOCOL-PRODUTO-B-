@@ -324,6 +324,9 @@ def o_que_o_tribunal_diz_chega_a_tela_sem_mudar_o_catalogo():
         # O que BATE aparece como lido, sem alarme e sem novidade.
         ok = next(x for x in depois["teses"] if x["rotulo"].endswith("Tema 1.169"))
         checa(ok["no_tribunal"]["diverge"] is False, f"1169: {ok['no_tribunal']}")
+        # A TESE COMO O TRIBUNAL PUBLICOU vai junto, ao lado da do catálogo.
+        checa(ok["no_tribunal"]["tese"] == "T" and nt["tese"] == "",
+              f"a tese do tribunal não chegou à tela: {ok['no_tribunal']}")
         # Tema do STF não ganha selo do STJ.
         stf = next(x for x in depois["teses"] if x["tribunal"] == "STF")
         checa(stf.get("no_tribunal") is None, "STF não foi lido")
@@ -588,6 +591,66 @@ def a_pagina_do_stf_que_mudou_de_forma_e_recusada():
     checa(t.situacao == "outra" and t.situacao_no_tribunal == "Sobrestado por decisão",
           f"situação desconhecida virou palpite: {t}")
     checa(tribunais.tem_fonte("STF"), "o STF não consta entre os tribunais com fonte")
+
+
+def a_tese_do_stf_vem_da_pagina_do_tema():
+    """30/11/2026. A tabela "todos os temas" traz a data da tese, não o
+    texto: ele fica numa página por tema. Só os temas que o catálogo
+    acompanha são buscados — e o texto é guardado como o tribunal escreveu."""
+    amostra = (RAIZ / "tests" / "dados" / "stf_tese_1119_amostra.html").read_bytes()
+    tese = tribunais.ler_tese_do_stf(amostra, "1119")
+    checa(tese.startswith("É desnecessária a autorização expressa dos associados")
+          and tese.endswith("entidade associativa de caráter civil.") and "<" not in tese,
+          f"a tese não veio como o tribunal escreveu: {tese!r}")
+    # A PÁGINA DE OUTRO TEMA não vira a tese deste.
+    for torta, por_que in ((amostra, "outro tema"),
+                           (amostra.replace(b">Tese</th>", b">Ementa</th>"), "colunas mudaram"),
+                           (b"<html>fora do ar</html>", "sem tabela")):
+        try:
+            tribunais.ler_tese_do_stf(torta, "1119" if por_que != "outro tema" else "1120")
+            checa(False, f"aceitou a página de tese com {por_que}")
+        except tribunais.FonteIlegivel:
+            pass
+    # TEMA SEM TESE AINDA: vazio, não erro.
+    sem = re.sub(rb"(<td align=\"justify\"[^>]*>).*?</td>", rb"\1 </td>", amostra, flags=re.S)
+    checa(tribunais.ler_tese_do_stf(sem, "1119") == "", "tema sem tese devia vir vazio")
+
+    # QUAIS BUSCAR: os do catálogo, julgados, cuja tese ainda não temos —
+    # e a que já temos é aproveitada sem bater de novo na porta do tribunal.
+    def tema(numero, situacao="julgado", julgado="2021-05-01", tese=""):
+        return tribunais.TemaLido(
+            tribunal="STF", numero=numero, situacao=situacao, situacao_no_tribunal="x",
+            afetado_em="", julgado_em=julgado, publicado_em="", questao="q", tese=tese)
+
+    lidos = [tema("1119"), tema("5"), tema("7", situacao="afetado", julgado=""), tema("9")]
+    antes = [tema("9", tese="a tese do nove"), tema("1119")]
+    pedidos = []
+
+    def baixar(numero):
+        pedidos.append(numero)
+        return amostra
+
+    novos, falharam = tribunais.completar_teses_do_stf(
+        lidos, acompanhados={"1119", "7", "9"}, anteriores=antes, baixar=baixar)
+    por = {t.numero: t for t in novos}
+    checa(pedidos == ["1119"], f"buscou o que não devia, ou não buscou: {pedidos}")
+    checa(por["1119"].tese.startswith("É desnecessária") and por["9"].tese == "a tese do nove"
+          and por["5"].tese == "" and por["7"].tese == "" and falharam == 0,
+          f"as teses depois de completar: { {k: v.tese[:20] for k, v in por.items()} }")
+    # NOVO JULGAMENTO (a data mudou): a tese guardada não serve mais.
+    pedidos.clear()
+    tribunais.completar_teses_do_stf(
+        [tema("9", julgado="2026-01-01")], acompanhados={"9"}, anteriores=antes, baixar=baixar)
+    checa(pedidos == ["9"], "aproveitou a tese de um julgamento anterior")
+    # A PÁGINA DA TESE FORA DO AR não derruba a leitura: fica sem, e conta.
+    def cai(numero):
+        raise OSError("fora do ar")
+    novos, falharam = tribunais.completar_teses_do_stf(
+        [tema("1119")], acompanhados={"1119"}, anteriores=None, baixar=cai)
+    checa(novos[0].tese == "" and falharam == 1, f"a falha da tese: {novos[0].tese!r} {falharam}")
+
+
+TESTES.append(a_tese_do_stf_vem_da_pagina_do_tema)
 
 
 def main() -> int:

@@ -214,3 +214,29 @@ describe("resposta de erro que a página não lê", () => {
     expect(cancelar).not.toHaveBeenCalled();
   });
 });
+
+describe("continuar conectado: retomar a conta", () => {
+  it("dois pedidos ao mesmo tempo viram UM — a lembrança vale uma vez só", async () => {
+    const { retomarConta } = await import("./envio");
+    let chamadas = 0;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      chamadas += 1;
+      await new Promise((r) => setTimeout(r, 5));
+      return new Response(
+        JSON.stringify({ token: "t", entidade: "demo", nome: "S", verificada: true }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    try {
+      const [a, b] = await Promise.all([retomarConta("11144477735"), retomarConta("11144477735")]);
+      expect(chamadas).toBe(1);
+      expect(a).toEqual(b);
+      expect(a.token).toBe("t");
+      await retomarConta("11144477735");
+      expect(chamadas).toBe(2);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

@@ -157,6 +157,29 @@ def main() -> int:
             falhou = True
             continue
 
+        if tribunal == "STF":
+            # O TEXTO DA TESE fica numa página por tema: busca-se só a dos
+            # temas que os catálogos acompanham, com a pausa que o portal
+            # pede entre um pedido e outro.
+            acompanhados = {
+                str(x["tema"]) for x in
+                temas_do_catalogo(pathlib.Path(args.catalogos))
+                if str(x["tribunal"]) == "STF"}
+
+            def tese_de(numero: str) -> bytes:
+                time.sleep(PAUSA)
+                return baixar(tribunais.PAGINA_DA_TESE_DO_STF.format(
+                    numero=int(numero)))
+
+            temas, sem_tese = tribunais.completar_teses_do_stf(
+                temas, acompanhados=acompanhados,
+                anteriores=anterior.temas if anterior else None,
+                baixar=tese_de)
+            if sem_tese:
+                print(f"NÃO LI A TESE de {sem_tese} tema(s) do STF; a lista "
+                      f"dos temas foi lida.", file=sys.stderr)
+                falhou = True
+
         mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
         tribunais.guardar(raiz, tribunal, temas, lido_em=agora, fonte=fonte)
         # O DIA EM QUE VIMOS cada mudança: o tribunal às vezes julga e só

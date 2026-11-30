@@ -118,3 +118,20 @@ describe("o rascunho tem prazo", () => {
     expect(guardado.size).toBe(0);
   });
 });
+
+describe("o aparelho em que a pessoa marcou continuar conectado", () => {
+  it("guarda só o CPF, e esquece quando ela sai", async () => {
+    const a = await import("./armazenamento");
+    expect(a.aparelhoLembrado()).toBe("");
+    a.lembrarAparelho("111.444.777-35");
+    expect(a.aparelhoLembrado()).toBe("11144477735");
+    a.esquecerAparelho();
+    expect(a.aparelhoLembrado()).toBe("");
+  });
+  it("o que não é um CPF não vale", async () => {
+    const a = await import("./armazenamento");
+    localStorage.setItem("sindilote.portal.aparelho.v1", "<script>");
+    expect(a.aparelhoLembrado()).toBe("");
+    a.esquecerAparelho();
+  });
+});

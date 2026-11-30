@@ -1289,6 +1289,13 @@ function EnviarBase({
             </Botao>
           ) : null}
         </div>
+        {indo === "planilha" && previa && !previa.gravado && previa.pessoas > 5000 ? (
+          // BASE GRANDE LEVA ALGUNS SEGUNDOS (7 s para 40 mil, medidos). Sem
+          // dizer, o gestor acha que travou e clica de novo ou fecha a aba.
+          <p className="text-[15px] text-tinta/80" role="status">
+            Gravando {previa.pessoas.toLocaleString("pt-BR")} pessoas. Leva alguns segundos; não feche esta página.
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-3 rounded-lg border border-borda bg-carta p-4">
@@ -2013,7 +2020,7 @@ export function Painel({
           até ela. A aba continua, para a conversa longa. */}
       <div className={soNoResumo}>
       <ProtoNoTopo
-        para="Estou aqui para ajudar a diretoria: digo quantos filiados há na base, com quantos você não consegue falar e o que resolver primeiro. Respondo na hora, com o que está neste painel."
+        para="Pergunte sobre a sua base. Respondo na hora, com o que está neste painel."
         abertura={ABERTURA_DO_PROTO_DO_GESTOR}
         sugestoes={PERGUNTAS_DO_GESTOR_AO_PROTO}
         perguntar={(p) => api.perguntarComoGestor(entidade, token, p)}
@@ -2248,8 +2255,7 @@ export function Painel({
       ) : null}
 
       <Aviso tom="neutro">
-        A movimentação dos processos é atualizada sozinha, com cerca de um dia
-        de atraso — é o que a base pública do CNJ entrega.{" "}
+        A movimentação dos processos chega com cerca de um dia de atraso.{" "}
         <strong>Não é intimação e não serve para contar prazo.</strong>
       </Aviso>
     </Cartao>

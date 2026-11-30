@@ -58,6 +58,10 @@ ARQUIVO = "acesso.sqlite3"
 #: Códigos ERRADOS por CPF por hora, somando todos os códigos emitidos.
 ERRADAS_POR_CPF_HORA = 15
 HORAS_DA_SESSAO = 4
+#: Por quantos dias SEM USO o aparelho em que o filiado marcou "continuar
+#: conectado" ainda entra sozinho. Cada visita renova. Botão, não medição:
+#: um mês cobre quem entra uma vez para ver o andamento e volta no seguinte.
+DIAS_DA_LEMBRANCA = 30
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS codigos (
@@ -80,6 +84,19 @@ CREATE TABLE IF NOT EXISTS sessoes (
   criado_em     TEXT NOT NULL,
   expira_em     TEXT NOT NULL,
   usado_em      TEXT
+);
+
+-- "CONTINUAR CONECTADO" (30/11/2026). NÃO É SESSÃO: é o direito de abrir
+-- UMA sessão nova, e cada uso troca a lembrança por outra. Guarda o
+-- marcador da lembrança, nunca ela; é da CONTA com aquela série (aquela
+-- senha), e só existe para conta de filiado.
+CREATE TABLE IF NOT EXISTS lembrancas (
+  token_hash    TEXT PRIMARY KEY,
+  entidade      TEXT NOT NULL,
+  cpf_hash      TEXT NOT NULL,
+  conta_serie   TEXT NOT NULL,
+  criado_em     TEXT NOT NULL,
+  expira_em     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS emissoes (
@@ -383,6 +400,8 @@ class Portao:
         cx.execute("DELETE FROM erradas WHERE criado_em < ?", (hora,))
         cx.execute("DELETE FROM codigos WHERE expira_em < ?", (dia,))
         cx.execute("DELETE FROM sessoes WHERE expira_em < ?", (dia,))
+        cx.execute("DELETE FROM lembrancas WHERE expira_em < ?",
+                   (_iso(agora),))
 
     def conferir(self, entidade: str, cpf: str, codigo: str,
                  origem: str | None = None) -> str:
@@ -551,6 +570,68 @@ class Portao:
                  _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)), serie))
         return token
 
+    # ------------------------------------------------ continuar conectado
+
+    def _nova_lembranca(self, cx, entidade: str, cpf_hash: str,
+                        serie: str) -> str:
+        agora = _agora()
+        lembranca = secrets.token_urlsafe(32)
+        cx.execute(
+            "INSERT INTO lembrancas (token_hash, entidade, cpf_hash, "
+            "conta_serie, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?)",
+            (self.marcar("lembranca|" + lembranca), entidade, cpf_hash,
+             serie, _iso(agora),
+             _iso(agora + dt.timedelta(days=DIAS_DA_LEMBRANCA))))
+        return lembranca
+
+    def lembrar(self, entidade: str, cpf: str, serie: str) -> str:
+        """Uma lembrança para o aparelho de quem acabou de entrar COM A
+        SENHA e marcou "continuar conectado". Quem chama já conferiu a
+        senha."""
+        with self._conectar() as cx:
+            return self._nova_lembranca(cx, entidade, self.marcar_cpf(cpf),
+                                        serie)
+
+    def retomar(self, lembranca: str) -> tuple[str, str, Sessao]:
+        """(token da sessão nova, lembrança nova, a sessão), ou
+        `SessaoInvalida`.
+
+        A LEMBRANÇA VALE UMA VEZ. Usada, é apagada e nasce outra: quem
+        copiou a antiga não entra depois do dono. A sessão sai marcada
+        `por_conta` com a série da conta — e quem chama ainda confere se a
+        conta é a mesma (`app._abrir_sessao`)."""
+        marca = self.marcar("lembranca|" + (lembranca or ""))
+        agora = _agora()
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            linha = cx.execute(
+                "SELECT entidade, cpf_hash, conta_serie FROM lembrancas "
+                "WHERE token_hash = ? AND expira_em >= ?",
+                (marca, _iso(agora))).fetchone()
+            cx.execute("DELETE FROM lembrancas WHERE token_hash = ?", (marca,))
+            if linha is None:
+                cx.execute("COMMIT")
+                raise SessaoInvalida("sessão inválida ou expirada")
+            entidade, cpf_hash, serie = linha
+            token = secrets.token_urlsafe(32)
+            cx.execute(
+                "INSERT INTO sessoes (token_hash, entidade, cpf_hash, "
+                "criado_em, expira_em, por_conta, conta_serie) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?)",
+                (self.marcar(token), entidade, cpf_hash, _iso(agora),
+                 _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)), serie))
+            nova = self._nova_lembranca(cx, entidade, cpf_hash, serie)
+            cx.execute("COMMIT")
+        return token, nova, Sessao(entidade=entidade, cpf_hash=cpf_hash,
+                                   por_conta=True, conta_serie=serie,
+                                   destino_hash="")
+
+    def esquecer_lembranca(self, lembranca: str) -> None:
+        """"Sair" neste aparelho: a lembrança dele deixa de valer."""
+        with self._conectar() as cx:
+            cx.execute("DELETE FROM lembrancas WHERE token_hash = ?",
+                       (self.marcar("lembranca|" + (lembranca or "")),))
+
     def encerrar_sessao(self, token: str) -> None:
         """"Sair". Apaga a sessão no servidor: tirar o token só da tela
         deixaria a credencial valendo por horas para quem a achasse. Token
@@ -602,7 +683,7 @@ class Portao:
         saiu = 0
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
-            for tabela in ("codigos", "sessoes"):
+            for tabela in ("codigos", "sessoes", "lembrancas"):
                 cur = cx.execute(
                     f"DELETE FROM {tabela} "
                     f"WHERE entidade = ? AND cpf_hash = ?",
@@ -627,5 +708,5 @@ class Portao:
                     f"WHERE entidade = ? AND cpf_hash = ?",
                     (entidade, marca),
                 ).fetchone()[0]
-                for t in ("codigos", "sessoes")
+                for t in ("codigos", "sessoes", "lembrancas")
             )

@@ -57,6 +57,7 @@ from . import cofre as cofres
 from . import pdf_isolado
 from . import contas as contas_
 from . import despacho as despacho_
+from . import triagem
 from . import documentos_do_sindicato as lote
 from . import (
     acervo,
@@ -982,7 +983,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         return JSONResponse(resposta, status_code=202)
 
     @app.post("/api/acesso/sair")
-    def sair(pedido: Request) -> dict:
+    def sair(pedido: Request) -> JSONResponse:
         """Encerra a sessão NO SERVIDOR. É o botão "Sair" do portal, que
         existe por causa do computador da sede: uma pessoa depois da outra,
         no mesmo navegador.
@@ -994,7 +995,15 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         bruto = pedido.headers.get("authorization") or ""
         token = bruto[7:] if bruto.lower().startswith("bearer ") else bruto
         portao.encerrar_sessao(token)
-        return {"saiu": True}
+        # SAIR É SAIR DO APARELHO: a lembrança de "continuar conectado"
+        # morre no servidor e some do navegador. Com ou sem ela, a resposta
+        # é a mesma.
+        portao.esquecer_lembranca(pedido.cookies.get("protocol_lembrar") or "")
+        resposta = JSONResponse({"saiu": True})
+        resposta.set_cookie("protocol_lembrar", "", httponly=True,
+                            samesite="strict", secure=not cfg.modo_ensaio,
+                            path="/api", max_age=0)
+        return resposta
 
     @app.get("/api/acesso/papeis")
     def ver_papeis(pedido: Request) -> dict:
@@ -1202,7 +1211,81 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # certa. A resposta é a de senha errada: não diz por quê.
         if not _da_base(ent, cpf):
             raise _problema(401, contas_.NAO_CONFERE)
-        return _abrir_para_a_conta(ent, cpf, conta)
+        aberta = _abrir_para_a_conta(ent, cpf, conta)
+        if corpo.get("lembrar") is not True:
+            return aberta
+        # "CONTINUAR CONECTADO NESTE APARELHO": só quando a pessoa MARCA, e
+        # só aqui — na entrada com a senha. Gestor e escritório entram por
+        # código e não passam por esta rota.
+        resposta = JSONResponse(aberta)
+        _por_a_lembranca(resposta, portao.lembrar(ent.apelido, cpf,
+                                                  conta.serie))
+        return resposta
+
+    #: O cookie da lembrança. A PÁGINA NÃO O LÊ (HttpOnly): um script que
+    #: rodasse nela não leva a credencial de um mês embora. E só viaja em
+    #: pedido do próprio portal (SameSite=Strict), para as rotas de conta.
+    COOKIE_DA_LEMBRANCA = "protocol_lembrar"
+
+    def _por_a_lembranca(resposta, lembranca: str) -> None:
+        resposta.set_cookie(
+            COOKIE_DA_LEMBRANCA, lembranca, httponly=True, samesite="strict",
+            # Em ensaio o portal roda em http no computador de quem testa.
+            secure=not cfg.modo_ensaio, path="/api",
+            max_age=acesso.DIAS_DA_LEMBRANCA * 24 * 3600)
+
+    @app.post("/api/conta/retomar")
+    def retomar_a_conta(pedido: Request,
+                        corpo: dict = Body(default_factory=dict)
+                        ) -> JSONResponse:
+        """O aparelho em que a pessoa marcou "continuar conectado" abre uma
+        sessão nova, sem senha — UMA por lembrança, que é trocada aqui.
+
+        TUDO O QUE IMPEDE DE ENTRAR COM A SENHA IMPEDE AQUI: conta trocada
+        ou com outra senha, quem pediu para sair, quem saiu da base. E a
+        recusa é uma só, sem dizer por quê."""
+        recusa = JSONResponse(
+            {"detail": {"mensagem": "sessão inválida ou expirada"}},
+            status_code=401)
+        # A RECUSA NÃO MEXE NO COOKIE. Duas abas retomando juntas usam a
+        # mesma lembrança: uma ganha, a outra é recusada — e se a recusa
+        # apagasse o cookie, apagaria a lembrança nova que a primeira
+        # acabou de receber. Lembrança velha no navegador só não vale.
+        lembranca = pedido.cookies.get(COOKIE_DA_LEMBRANCA) or ""
+        # PEDIDO DE OUTRO SITE não retoma nada. O SameSite já não mandaria
+        # o cookie; isto é a segunda tranca, para navegador antigo.
+        # O CPF VEM DO APARELHO, que o guardou quando a pessoa marcou a
+        # caixa — a lembrança, como a sessão, só tem o marcador dele. Os
+        # dois têm de bater: o cookie sozinho não diz de quem é.
+        cpf = validacao.so_digitos(str(corpo.get("cpf") or ""))
+        if (not lembranca or not validacao.cpf_valido(cpf)
+                or pedido.headers.get("sec-fetch-site", "same-origin")
+                not in ("same-origin", "none")):
+            return recusa
+        try:
+            token, nova, sessao = portao.retomar(lembranca)
+        except acesso.SessaoInvalida:
+            return recusa
+        try:
+            ent = _entidade(sessao.entidade)
+            estado = contas.estado_pelo_marcador(sessao.entidade,
+                                                 sessao.cpf_hash)
+            vale = (estado is not None and estado[0] == sessao.conta_serie
+                    and portao.confere_com(sessao, cpf)
+                    and _da_base(ent, cpf))
+        except HTTPException:
+            vale = False
+        if not vale:
+            # A sessão e a lembrança que acabaram de nascer morrem aqui.
+            portao.encerrar_sessao(token)
+            portao.esquecer_lembranca(nova)
+            return recusa
+        _auditar(ent, "retomar_conta", quem_hash=sessao.cpf_hash)
+        resposta = JSONResponse({"token": token, "entidade": ent.apelido,
+                                 "nome": ent.nome,
+                                 "verificada": bool(estado[1])})
+        _por_a_lembranca(resposta, nova)
+        return resposta
 
     @app.get("/api/conta/estado")
     def estado_da_conta(pedido: Request) -> dict:
@@ -3726,6 +3809,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 403, "esta sessão não é de um escritório")
         sindicatos, casos, possiveis, novas = [], [], [], []
         radar: dict[tuple[str, str], dict] = {}
+        triado: dict[tuple[str, str], str] = {}
         for ent in sorted(cadastro.todas(), key=lambda e: e.apelido):
             try:
                 dele = casos_do_escritorio(ent.apelido, pedido)
@@ -3737,6 +3821,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             sindicatos.append({
                 "entidade": ent.apelido, "nome": ent.nome,
                 "escritorio": dele["escritorio"]["nome"],
+                "escritorio_id": dele["escritorio"]["id"],
                 "casos": len(dele["casos"]),
                 "aguardando": conta_por(escritorios.ENCAMINHADO),
                 "pendentes": conta_por(escritorios.PENDENTE),
@@ -3750,6 +3835,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             sindicatos[-1]["teses"] = do_sindicato["teses"]
             for r in do_sindicato.get("radar", []):
                 radar.setdefault((r["tribunal"], r["numero"]), r)
+            # O QUE ESTE ESCRITÓRIO JÁ DISSE de cada tema do radar.
+            triado.update(triagem.de(ent.pasta(cfg.raiz),
+                                     dele["escritorio"]["id"]))
             novas += [{**n, "entidade": ent.apelido, "sindicato": ent.nome}
                       for n in do_sindicato["novidades"]]
         return {"sindicatos": sindicatos, "casos": casos,
@@ -3758,8 +3846,50 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                     reverse=True),
                 # O RADAR é do tribunal, não de um sindicato: o mesmo tema
                 # aparece uma vez só, mesmo com vários clientes.
-                "radar": sorted(radar.values(), key=lambda r: r["data"],
-                                reverse=True)}
+                "radar": sorted(
+                    ({**r, "marca": triado.get((r["tribunal"], r["numero"]),
+                                               "")}
+                     for r in radar.values()),
+                    key=lambda r: r["data"], reverse=True)}
+
+    @app.post("/api/escritorio/radar")
+    def triar_o_radar(pedido: Request,
+                      corpo: dict = Body(default_factory=dict)) -> dict:
+        """O escritório diz se um tema do radar interessa (`triagem.py`).
+
+        "Interessa" NÃO INCLUI O TEMA NO CATÁLOGO: avisa quem cuida dele.
+        Só se tria o que está no radar deste escritório agora — a rota não
+        serve para gravar tribunal e número quaisquer."""
+        sessao = _sessao_de(pedido)
+        visao = _visao_unica(pedido)
+        tribunal = str(corpo.get("tribunal") or "")
+        numero = str(corpo.get("numero") or "")
+        marca = str(corpo.get("marca") or "")
+        tema = next((r for r in visao["radar"]
+                     if (r["tribunal"], r["numero"]) == (tribunal, numero)),
+                    None)
+        if marca not in triagem.MARCAS or tema is None:
+            raise _problema(422, "este tema não está no seu radar")
+        mudou, nomes = False, []
+        for x in visao["sindicatos"]:
+            ent = _entidade(x["entidade"])
+            _auditar(ent, "triar_radar", quem_hash=sessao.cpf_hash)
+            if triagem.marcar(ent.pasta(cfg.raiz), x["escritorio_id"],
+                              tribunal, numero, marca, quem=sessao.cpf_hash):
+                mudou = True
+            nomes.append(f"{x['escritorio']} ({ent.nome})")
+        if mudou and marca == "interessa" and cfg.email_de_quem_opera:
+            # QUEM CUIDA DO CATÁLOGO FICA SABENDO. É o ponto da marca: o
+            # tema só entra no catálogo por gente, e gente precisa saber.
+            _despachar(lambda: correio.enviar_mensagem(
+                cfg.email_de_quem_opera,
+                f"Radar: {tribunal}, Tema {numero} interessa a um escritório",
+                f"{'; '.join(sorted(set(nomes)))} marcou como de interesse "
+                f"o {tribunal}, Tema {numero}, que não está no catálogo.\n\n"
+                f"Questão: {tema['questao']}\n\n"
+                f"Nada foi incluído: incluir um tema é decisão de quem "
+                f"cuida do catálogo, conferida por advogado."))
+        return {"marca": marca}
 
     @app.get("/api/escritorio/casos")
     def visao_unica_do_escritorio(pedido: Request) -> dict:

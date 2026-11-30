@@ -481,7 +481,13 @@ def _recalcular_pessoa(cur, entidade: str, cpf: str) -> None:
     E A AFIRMAÇÃO DO FILIADO NÃO SOME: ela continua na camada 2, e é dela que
     a divergência existe. Divergência não se resolve sozinha: marca e mostra.
     """
-    por_campo = _vigentes(cur, cpf)
+    cur.execute(_SQL_DA_PESSOA, _linha_da_pessoa(entidade, cpf,
+                                                 _vigentes(cur, cpf)))
+
+
+def _linha_da_pessoa(entidade: str, cpf: str, por_campo: dict) -> tuple:
+    """Os valores da linha de `pessoa`, do que as fontes afirmam. PURA, para
+    servir a quem recalcula uma pessoa e a quem recalcula quarenta mil."""
 
     def valor(campo: str) -> str:
         fontes = por_campo.get(campo, {})
@@ -512,20 +518,45 @@ def _recalcular_pessoa(cur, entidade: str, cpf: str) -> None:
         conta.EMAIL.match(e.strip()) for e in emails
     )
 
-    cur.execute(
-        "INSERT INTO pessoa (entidade, cpf, nome, email, cargo, situacao, "
-        "data_nascimento, alcancavel, tem_divergencia, atualizado_em) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s, now()) "
-        "ON CONFLICT (entidade, cpf) DO UPDATE SET "
-        "nome = EXCLUDED.nome, email = EXCLUDED.email, "
-        "cargo = EXCLUDED.cargo, situacao = EXCLUDED.situacao, "
-        "data_nascimento = EXCLUDED.data_nascimento, "
-        "alcancavel = EXCLUDED.alcancavel, "
-        "tem_divergencia = EXCLUDED.tem_divergencia, atualizado_em = now()",
-        (entidade, cpf, valor("nome_completo"), valor("email"),
-         valor("cargo"), valor("situacao"), valor("data_nascimento"),
-         alcancavel, divergente),
-    )
+    return (entidade, cpf, valor("nome_completo"), valor("email"),
+            valor("cargo"), valor("situacao"), valor("data_nascimento"),
+            alcancavel, divergente)
+
+
+_SQL_DA_PESSOA = (
+    "INSERT INTO pessoa (entidade, cpf, nome, email, cargo, situacao, "
+    "data_nascimento, alcancavel, tem_divergencia, atualizado_em) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s, now()) "
+    "ON CONFLICT (entidade, cpf) DO UPDATE SET "
+    "nome = EXCLUDED.nome, email = EXCLUDED.email, "
+    "cargo = EXCLUDED.cargo, situacao = EXCLUDED.situacao, "
+    "data_nascimento = EXCLUDED.data_nascimento, "
+    "alcancavel = EXCLUDED.alcancavel, "
+    "tem_divergencia = EXCLUDED.tem_divergencia, atualizado_em = now()"
+)
+
+#: De quantas em quantas pessoas a planilha é projetada. Uma a uma eram
+#: quatrocentas mil idas ao banco numa base de 40 mil (27 s, medidos); tudo
+#: de uma vez seguraria a planilha inteira em parâmetros de uma consulta só.
+PESSOAS_POR_VEZ = 2000
+
+
+def _recalcular_pessoas(cur, entidade: str, cpfs: list[str]) -> None:
+    """`_recalcular_pessoa` para muitas: UMA leitura e uma gravação em bloco
+    por pedaço, com a mesma regra (`_linha_da_pessoa`)."""
+    for i in range(0, len(cpfs), PESSOAS_POR_VEZ):
+        pedaco = cpfs[i:i + PESSOAS_POR_VEZ]
+        cur.execute(
+            "SELECT DISTINCT ON (cpf, campo, fonte) cpf, campo, fonte, valor "
+            "FROM pessoa_afirmacao WHERE cpf = ANY(%s) "
+            "ORDER BY cpf, campo, fonte, afirmado_em DESC, id DESC",
+            (pedaco,))
+        vigentes: dict[str, dict[str, dict[str, str]]] = {}
+        for cpf, campo, fonte, valor in cur.fetchall():
+            vigentes.setdefault(cpf, {}).setdefault(campo, {})[fonte] = valor
+        cur.executemany(_SQL_DA_PESSOA, [
+            _linha_da_pessoa(entidade, cpf, vigentes.get(cpf, {}))
+            for cpf in pedaco])
 
 
 def projetar_acervo(url: str, entidade: str, pessoas) -> int:
@@ -578,28 +609,29 @@ def projetar_acervo(url: str, entidade: str, pessoas) -> int:
 
         from nucleo import cadastro as conta
 
-        for cpf, campos in consolidado.items():
-            for campo, valor in campos.items():
-                cur.execute(
-                    "INSERT INTO pessoa_afirmacao (entidade, cpf, campo, "
-                    "valor, fonte, recebimento_id) "
-                    "VALUES (%s,%s,%s,%s,'acervo',%s) ON CONFLICT DO NOTHING",
-                    (entidade, cpf, campo, valor, recebimento_id),
-                )
-            _recalcular_pessoa(cur, entidade, cpf)
-
-            for numero in conta.numeros_de_processo(
-                campos.get("numeros_de_processo") or ""
-            ):
-                cur.execute(
-                    "INSERT INTO processo (entidade, numero) VALUES (%s,%s) "
-                    "ON CONFLICT DO NOTHING", (entidade, numero),
-                )
-                cur.execute(
-                    "INSERT INTO vinculo (entidade, cpf, numero, fonte) "
-                    "VALUES (%s,%s,%s,'acervo') ON CONFLICT DO NOTHING",
-                    (entidade, cpf, numero),
-                )
+        # EM BLOCO. A regra é a mesma de antes, linha por linha; o que muda
+        # é quantas vezes se vai ao banco.
+        cur.executemany(
+            "INSERT INTO pessoa_afirmacao (entidade, cpf, campo, "
+            "valor, fonte, recebimento_id) "
+            "VALUES (%s,%s,%s,%s,'acervo',%s) ON CONFLICT DO NOTHING",
+            [(entidade, cpf, campo, valor, recebimento_id)
+             for cpf, campos in consolidado.items()
+             for campo, valor in campos.items()])
+        _recalcular_pessoas(cur, entidade, list(consolidado))
+        vinculos = [(cpf, numero)
+                    for cpf, campos in consolidado.items()
+                    for numero in conta.numeros_de_processo(
+                        campos.get("numeros_de_processo") or "")]
+        if vinculos:
+            cur.executemany(
+                "INSERT INTO processo (entidade, numero) VALUES (%s,%s) "
+                "ON CONFLICT DO NOTHING",
+                [(entidade, numero) for _, numero in vinculos])
+            cur.executemany(
+                "INSERT INTO vinculo (entidade, cpf, numero, fonte) "
+                "VALUES (%s,%s,%s,'acervo') ON CONFLICT DO NOTHING",
+                [(entidade, cpf, numero) for cpf, numero in vinculos])
     return len(consolidado)
 
 
