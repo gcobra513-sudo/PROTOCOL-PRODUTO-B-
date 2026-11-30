@@ -990,6 +990,68 @@ def teste_o_retrato_so_vale_enquanto_nada_mudou():
     print("  ok     carimbo igual serve; carimbo novo recalcula; um cálculo por vez")
 
 
+def teste_o_retrato_lento_e_servido_com_a_hora_enquanto_se_refaz():
+    """DECISÃO DE 30/11/2026. Num sindicato grande o cálculo do painel leva
+    mais de dez segundos, e durante uma campanha a base muda o tempo todo:
+    toda abertura esperava. Quando o cálculo é LENTO, o painel mostra os
+    números de até cinco minutos atrás — dizendo a hora — e refaz por trás.
+    Quando é rápido (sindicato pequeno), continua exato, na hora."""
+    secao("o retrato com hora")
+    from servidor import retrato
+
+    relogio = [1000.0]
+    fila = []
+    r = retrato.Retratos(sindicatos=2, agora=lambda: relogio[0],
+                         em_fundo=fila.append)
+    feitos = []
+    def calcular(valor, custo):
+        def f():
+            feitos.append(valor); relogio[0] += custo; return valor
+        return f
+
+    # RÁPIDO: carimbo novo, valor novo, na hora. Nada por trás.
+    r.de("s", "base", "c1", calcular("A", 0.1), atraso=300)
+    checa(r.de("s", "base", "c2", calcular("B", 0.1), atraso=300) == "B" and fila == [],
+          "cálculo rápido serviu número velho")
+
+    # LENTO: carimbo novo, serve o que tem e manda refazer — UMA vez.
+    r.de("g", "base", "c1", calcular("X", 12.0), atraso=300)
+    relogio[0] += 30
+    checa(r.de("g", "base", "c2", calcular("Y", 12.0), atraso=300) == "X"
+          and r.de("g", "base", "c2", calcular("Y", 12.0), atraso=300) == "X"
+          and len(fila) == 1 and feitos[-1] == "X",
+          f"lento: devia servir o guardado e refazer uma vez só: {feitos} {len(fila)}")
+    fila.pop()()                                     # o cálculo de trás termina
+    checa(r.de("g", "base", "c2", calcular("Z", 12.0), atraso=300) == "Y" and fila == [],
+          "o refeito por trás não entrou")
+    # Mais velho que o atraso tolerado: ESPERA o cálculo, não serve.
+    relogio[0] += 400
+    checa(r.de("g", "base", "c3", calcular("W", 12.0), atraso=300) == "W",
+          "serviu número mais velho que o atraso tolerado")
+    # QUEM PEDE EXATO (decisão, exportação) nunca recebe o guardado velho.
+    checa(r.de("g", "base", "c4", calcular("E", 12.0)) == "E", "o pedido exato recebeu número velho")
+    # E quem ESQUECE (o gestor acabou de mudar algo) também não.
+    r.esquecer("g")
+    checa(r.de("g", "base", "c5", calcular("F", 12.0), atraso=300) == "F",
+          "depois de esquecer, serviu o guardado")
+    # O cálculo de trás que FALHA não derruba nada, e o próximo tenta de novo.
+    relogio[0] += 30
+    def quebra():
+        raise RuntimeError("banco fora")
+    checa(r.de("g", "base", "c6", quebra, atraso=300) == "F" and len(fila) == 1, "lento com falha")
+    fila.pop()()
+    checa(r.de("g", "base", "c6", calcular("G", 12.0), atraso=300) == "F" and len(fila) == 1,
+          "depois da falha por trás, não tentou de novo")
+    # ESQUECER NO MEIO DE UM CÁLCULO: o resultado dele é da base de antes
+    # e não fica guardado.
+    def calcula_e_alguem_esquece():
+        r.esquecer("h"); relogio[0] += 12; return "DE ANTES"
+    r.de("h", "base", "c1", calcula_e_alguem_esquece)
+    checa(r.de("h", "base", "c1", calcular("DE AGORA", 12.0), atraso=300) == "DE AGORA",
+          "o cálculo que começou antes de esquecer ficou guardado")
+    print("  ok     lento: serve com atraso e refaz por trás; rápido e exato: na hora")
+
+
 def teste_as_telas_do_filiado_nao_releem_a_base_inteira():
     """TESTE DE CARGA DE 29/11/2026. Com 40 mil filiados, pedir o código de
     acesso relia a lista inteira de filiados (0,2 s), e cada tela do filiado
@@ -1091,6 +1153,7 @@ TESTES = [
     teste_o_envio_nao_rele_o_diario_inteiro_a_cada_cadastro,
     teste_o_retrato_so_vale_enquanto_nada_mudou,
     teste_as_telas_do_filiado_nao_releem_a_base_inteira,
+    teste_o_retrato_lento_e_servido_com_a_hora_enquanto_se_refaz,
 ]
 
 

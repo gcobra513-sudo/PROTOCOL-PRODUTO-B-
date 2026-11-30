@@ -1429,6 +1429,9 @@ export interface Panorama {
   categorias: string[];
   catalogo: string;
   leu_documentos: boolean;
+  /** De quando são os números. Num sindicato grande podem ser de alguns
+   *  minutos atrás; vazio em servidor antigo. */
+  atualizado_em: string;
   por_acao: AcaoNaBase[];
   /** Do maior para o menor. A ORDEM É A INFORMAÇÃO. */
   gargalos: Gargalo[];
@@ -1443,9 +1446,11 @@ export interface Panorama {
 export async function verPanorama(
   apelido: string,
   token: string,
+  /** "Atualizar agora": pede os números exatos, mesmo que demore. */
+  agora = false,
 ): Promise<Panorama> {
   const r = await fetch(
-    `${BASE}/api/entidade/${encodeURIComponent(apelido)}/panorama`,
+    `${BASE}/api/entidade/${encodeURIComponent(apelido)}/panorama${agora ? "?agora=1" : ""}`,
     { headers: { Authorization: `Bearer ${token}` } },
   );
   const corpo = await r.json().catch(() => ({}));
@@ -1465,6 +1470,7 @@ export async function verPanorama(
     categorias: corpo.categorias ?? [],
     catalogo: corpo.catalogo ?? "",
     leu_documentos: Boolean(corpo.leu_documentos),
+    atualizado_em: typeof corpo.atualizado_em === "string" ? corpo.atualizado_em : "",
     por_acao: corpo.por_acao ?? [],
     gargalos: corpo.gargalos ?? [],
     limite: corpo.limite ?? "",
