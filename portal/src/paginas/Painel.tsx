@@ -1289,6 +1289,13 @@ function EnviarBase({
             </Botao>
           ) : null}
         </div>
+        {indo === "planilha" && previa && !previa.gravado && previa.pessoas > 5000 ? (
+          // BASE GRANDE LEVA ALGUNS SEGUNDOS (7 s para 40 mil, medidos). Sem
+          // dizer, o gestor acha que travou e clica de novo ou fecha a aba.
+          <p className="text-[15px] text-tinta/80" role="status">
+            Gravando {previa.pessoas.toLocaleString("pt-BR")} pessoas. Leva alguns segundos; não feche esta página.
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-3 rounded-lg border border-borda bg-carta p-4">
