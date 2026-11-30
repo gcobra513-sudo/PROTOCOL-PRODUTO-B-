@@ -239,9 +239,12 @@ def t_so_quem_opera_troca_o_email_de_quem_ja_entra():
     # CONFIAR NUM DOMÍNIO libera, de uma vez, todo mundo que esperava por
     # causa dele. Numa rota, seria a mesma sessão de gestor que mandou a
     # planilha se autorizando.
+    # DUAS ferramentas de quem opera, e nenhuma rota: a de trocas, e a que
+    # CRIA o sindicato (30/11/2026) — quem cria já sabe o domínio do órgão.
+    # O que a trava proíbe é o servidor (uma sessão) chamar isto.
     checa(onde["trocas.confiar_dominio("]
-          == ["ferramentas/trocas_de_email.py"],
-          f"`trocas.confiar_dominio` só pode ser chamada pela ferramenta "
+          == ["ferramentas/sindicatos.py", "ferramentas/trocas_de_email.py"],
+          f"`trocas.confiar_dominio` só pode ser chamada pelas ferramentas "
           f"de quem opera: {onde['trocas.confiar_dominio(']}")
     checa(onde["trocas.aprovar("] == ["ferramentas/trocas_de_email.py"],
           f"`trocas.aprovar` só pode ser chamada pela ferramenta de quem "
