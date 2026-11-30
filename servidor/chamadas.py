@@ -383,11 +383,13 @@ def remover_pessoa(pasta: pathlib.Path, cpf: str) -> int:
 # apagamento já passam por ele. Um segundo arquivo com CPF seria um segundo
 # lugar para esquecer de limpar.
 
-ATOS_DE_AVISO = ("convite", "lembrete")
+#: `convite`: a inscrição abriu. `lembrete`: inscrito que ainda deve
+#: documento. `ultima`: convidado que não se inscreveu, perto do prazo.
+ATOS_DE_AVISO = ("convite", "lembrete", "ultima")
 
 
 def anotar_avisos(pasta: pathlib.Path, ato: str, ident: str, cpfs, *,
-                  ainda_na_base, ate: str = "") -> int:
+                  ainda_na_base, ate: str = "", dia: str = "") -> int:
     """Anota que estas pessoas receberam o aviso. Devolve quantas anotou.
 
     `ainda_na_base(cpfs)` é chamada DENTRO da trava do apagamento, como em
@@ -403,8 +405,9 @@ def anotar_avisos(pasta: pathlib.Path, ato: str, ident: str, cpfs, *,
         for d in digitos:
             if d and d in vivos:
                 _anexar(pasta, {"ato": ato, "id": ident, "cpf": d,
-                                "quando": quando, **({"ate": ate} if ate
-                                                     else {})})
+                                "quando": quando,
+                                **({"ate": ate} if ate else {}),
+                                **({"dia": dia} if dia else {})})
                 feitos += 1
     return feitos
 
@@ -414,10 +417,19 @@ def convidados(pasta: pathlib.Path, ident: str) -> set[str]:
             if r.get("ato") == "convite" and r.get("id") == ident}
 
 
-def lembrados(pasta: pathlib.Path, ident: str, ate: str) -> set[str]:
+def convidados_antes_de(pasta: pathlib.Path, ident: str, dia: str) -> set[str]:
+    """Quem recebeu o convite num dia ANTERIOR a `dia`. É a quem cabe um
+    lembrete: convite e lembrete no mesmo dia seriam dois e-mails seguidos."""
+    return {str(r.get("cpf") or "") for r in _linhas(pasta)
+            if r.get("ato") == "convite" and r.get("id") == ident
+            and str(r.get("dia") or str(r.get("quando") or "")[:10]) < dia}
+
+
+def lembrados(pasta: pathlib.Path, ident: str, ate: str,
+              ato: str = "lembrete") -> set[str]:
     """Quem já foi lembrado DESTE prazo. Prorrogada, o prazo é outro."""
     return {str(r.get("cpf") or "") for r in _linhas(pasta)
-            if r.get("ato") == "lembrete" and r.get("id") == ident
+            if r.get("ato") == ato and r.get("id") == ident
             and r.get("ate") == ate}
 
 
