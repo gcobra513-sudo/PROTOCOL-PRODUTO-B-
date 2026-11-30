@@ -29,6 +29,7 @@ SEM `PROTOCOL_DATABASE_URL`, esta suíte é PULADA — em voz alta.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -5663,6 +5664,67 @@ def teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu():
     print("  ok     o gestor recebe os campos sugeridos, e nada é gravado sem ele")
 
 
+def teste_o_calculo_em_outro_processo_da_o_mesmo_resultado():
+    """30/11/2026. Com a base grande, a conta do painel roda num processo à
+    parte (memória devolvida no fim; o servidor não disputa a vez com ela).
+    O que volta tem de ser EXATAMENTE o que a conta daria aqui dentro — e o
+    endereço do banco, que tem senha, não pode ir na linha de comando."""
+    import subprocess
+
+    from servidor import retrato_da_base as rb
+
+    entidade = "demo-proc-1"
+    cliente, ent, raiz = _servidor(entidade)
+    _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "UMA (CADASTRO DE EXEMPLO)", "c@exemplo.invalid"),
+        (D_PLAN, "OUTRA (CADASTRO DE EXEMPLO)", "d@exemplo.invalid")]))
+    _cadastrar_com_titulo(cliente, A, entidade)
+
+    aqui = rb.calcular(raiz, URL, {}, ent)
+    visto = []
+    de_verdade = subprocess.run
+    def espiando(comando, **k):
+        visto.append((list(comando), dict(k.get("env") or {})))
+        return de_verdade(comando, **k)
+    rb.subprocess.run = espiando
+    try:
+        la = rb.calcular_em_outro_processo(raiz, URL, {}, ent)
+    finally:
+        rb.subprocess.run = de_verdade
+    for chave in ("panorama", "pessoas_json", "a_encaminhar", "nomes", "teses", "mudancas"):
+        checa(aqui[chave] == la[chave], f"o outro processo deu outro {chave}")
+    checa(len(json.loads(la["pessoas_json"])) >= 2, "a lista veio vazia")
+    comando, ambiente = visto[0]
+    checa(URL not in " ".join(comando) and URL not in " ".join(ambiente.values())
+          and not any(k.startswith("PROTOCOL_") for k in ambiente),
+          f"o endereço do banco foi na linha de comando ou no ambiente: {comando} {sorted(ambiente)}")
+
+    # PELO SERVIDOR: base "grande" (limiar baixado) usa o outro processo, e
+    # a tela recebe o mesmo que receberia.
+    g = _gestor(cliente, entidade)
+    antes = cliente.get(f"/api/entidade/{entidade}/panorama?agora=1", headers=g).json()
+    antigo, chamadas = rb.OUTRO_PROCESSO_A_PARTIR_DE, []
+    rb.OUTRO_PROCESSO_A_PARTIR_DE = 1
+    original = rb.calcular_em_outro_processo
+    rb.calcular_em_outro_processo = lambda *a: (chamadas.append(1), original(*a))[1]
+    try:
+        cliente.app.state.retratos.esquecer(entidade)
+        depois = cliente.get(f"/api/entidade/{entidade}/panorama?agora=1", headers=g).json()
+    finally:
+        rb.OUTRO_PROCESSO_A_PARTIR_DE = antigo
+        rb.calcular_em_outro_processo = original
+    antes.pop("atualizado_em"); depois.pop("atualizado_em")
+    checa(chamadas == [1] and antes == depois,
+          f"pelo servidor: chamou o outro processo {len(chamadas)}x; igual={antes == depois}")
+    # O PROCESSO QUE MORRE não vira número: vira erro, sem dado na mensagem.
+    try:
+        rb.calcular_em_outro_processo(raiz, "postgresql://ninguem@127.0.0.1:1/nada", {}, ent)
+        checa(False, "o cálculo com o banco fora devolveu resultado")
+    except rb.NaoCalculou as e:
+        checa("ninguem" not in str(e), "a mensagem do erro levou o endereço do banco")
+    print("  ok     outro processo: mesmo resultado, sem o banco na linha de comando")
+
+
 def teste_o_painel_mostra_o_rol_de_cada_acao():
     """O gestor precisa ver, por ação, se o rol já entrou e quanta gente
     ficou sem resposta — é esse número que diz que vale enviar de novo."""
@@ -6013,6 +6075,7 @@ TESTES = [
     teste_o_painel_diz_de_quando_sao_os_numeros_e_quem_muda_ve_o_novo,
     teste_a_tela_do_escritorio_busca_so_os_casos_dele,
     teste_o_gestor_recebe_a_sugestao_do_que_a_maquina_leu,
+    teste_o_calculo_em_outro_processo_da_o_mesmo_resultado,
     teste_o_gestor_envia_a_ficha_financeira_em_duas_etapas,
     teste_lista_parcial_nao_poe_ninguem_fora_do_rol,
     teste_rol_so_de_acao_do_catalogo_e_so_para_gestor,
