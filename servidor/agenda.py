@@ -33,6 +33,8 @@ import datetime as dt
 import logging
 import re
 import subprocess
+import threading
+import time
 
 from .banco import sessao
 
@@ -77,9 +79,12 @@ def sem_pessoa(texto: str) -> str:
 #: da base alcança (`ferramentas/avisar_teses.py`). Depois de `reavaliar`,
 #: porque fala do mesmo catálogo; no fim, porque é e-mail.
 # `tribunais` ANTES de `teses`: o aviso da manhã precisa da leitura do dia.
+#
+# `inscricoes` POR ÚLTIMO: é a única que pode ser envio em massa, e nada do
+# que é de todo dia espera por ela (`convocar`).
 TAREFAS = ("coletar", "avisar", "reavaliar", "pedidos", "parados",
            "tribunais", "teses",
-           "copia")
+           "copia", "inscricoes")
 
 #: A partir de quanto tempo sem uma execução BOA o trabalho conta como
 #: atrasado. Os trabalhos são diários: menos que 24h daria alarme falso a
@@ -137,6 +142,18 @@ def registrar(url: str, entidade: str, tarefa: str, ok: bool,
             "  arrendado_ate = NULL",
             (entidade, tarefa, ok, detalhe[:500], ok),
         )
+
+
+def renovar(url: str, entidade: str, tarefa: str,
+            segundos: int = ARRENDAMENTO_SEGUNDOS) -> None:
+    """Quem JÁ ESTÁ com o trabalho estica o arrendamento. Para o trabalho
+    que anda em voltas e passa de uma hora: sem renovar, a rodada seguinte
+    o assumiria por cima, e a pessoa receberia dois e-mails."""
+    with sessao(url, entidade) as cur:
+        cur.execute(
+            "UPDATE execucao SET arrendado_ate = "
+            "now() + make_interval(secs => %s) WHERE tarefa = %s",
+            (segundos, tarefa))
 
 
 def ultima_boa(url: str, entidade: str, tarefa: str):
@@ -262,6 +279,160 @@ def _vencida(url: str, entidade: str, tarefa: str) -> bool:
     return linha is None or linha[0] is None or bool(linha[0])
 
 
+def _rodar_programa(cfg, programa: str, extra: list[str],
+                    entidade: str) -> int:
+    """Roda UMA ferramenta para uma entidade e devolve o código de saída.
+    O que ela disse vai para o log, sem o que identifica alguém."""
+    import os as _os
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    raiz_do_repo = _Path(__file__).resolve().parent.parent
+    comando = [
+        _sys.executable, str(raiz_do_repo / "ferramentas" / programa),
+        "--entidade", entidade, "--raiz", str(cfg.raiz),
+    ] + extra
+    # A CREDENCIAL VAI PELO AMBIENTE, NÃO PELA LINHA DE COMANDO.
+    # Em `argv` ela aparecia em `/proc/<pid>/cmdline` e, pior, no
+    # `str()` de `TimeoutExpired`, que carrega a lista inteira de
+    # argumentos — e esse texto era gravado e servido sem sessão.
+    # As ferramentas já leem PROTOCOL_DATABASE_URL por padrão;
+    # passar explícito mantém o comportamento mesmo quando a
+    # `Config` foi montada em código, e não só lida do ambiente.
+    ambiente = dict(_os.environ)
+    if cfg.banco_url:
+        ambiente["PROTOCOL_DATABASE_URL"] = cfg.banco_url
+    # O MODO ENSAIO TAMBÉM VAI, pelo mesmo motivo: é ele que deixa a
+    # ferramenta escrever o aviso em arquivo quando não há servidor
+    # de e-mail. Fora do ensaio ela se recusa — e a recusa vira
+    # falha registrada, que aparece em `/saude`.
+    if cfg.modo_ensaio:
+        ambiente["PROTOCOL_MODO_ENSAIO"] = "1"
+    r = subprocess.run(comando, capture_output=True, text=True,
+                       timeout=ARRENDAMENTO_SEGUNDOS - 60,
+                       env=ambiente)
+    # O STDOUT DESTAS FERRAMENTAS É RELATÓRIO PARA HUMANO, e por
+    # desenho contém CPF e e-mail de quem ficou sem aviso, e
+    # números de processo. Ele nunca vai para o `detalhe`, que é
+    # coluna lida por quem monitora, e só vai para o LOG depois de
+    # `sem_pessoa`. O agendador precisa do código de saída.
+    if r.stdout and r.stdout.strip():
+        log.info("%s em %s: %s", programa, entidade,
+                 sem_pessoa(r.stdout.strip()))
+    if r.stderr and r.stderr.strip():
+        log.warning("%s em %s (stderr): %s", programa, entidade,
+                    sem_pessoa(r.stderr.strip()))
+    return r.returncode
+
+
+# =====================================================================
+# O CONVITE EM MASSA
+# =====================================================================
+#
+# O convite de uma inscrição pode ser dezenas de milhares de e-mails, no
+# passo que o serviço de e-mail aceita: horas, não segundos. Três coisas
+# decorrem disso:
+#
+#   NÃO CABE NUMA RODADA   a ferramenta para quando o tempo dela acaba e sai
+#                          com `AINDA_HA`; quem recebeu está anotado, e a
+#                          volta seguinte continua de onde a anterior parou
+#   NÃO SEGURA O LAÇO      o laço do agendador passa por todos os sindicatos
+#                          em fila; horas de convite de um atrasariam a
+#                          coleta e o aviso de todos os outros. Por isso as
+#                          voltas seguintes rodam EM FUNDO (`convocar`)
+#   NÃO RODA DUAS VEZES    o arrendamento é o mesmo do agendador, renovado a
+#                          cada volta
+
+#: Código de saída de `ferramentas/avisar_inscricoes.py`: andou, o tempo da
+#: rodada acabou, e ainda há a quem convidar.
+AINDA_HA = 4
+#: Quantas voltas seguidas o fundo dá. Com 45 minutos por volta são 9 horas;
+#: o que sobrar fica para a rodada do dia seguinte, que recomeça a conta.
+VOLTAS_DA_CONVOCACAO = 12
+
+_em_fundo: dict[str, threading.Thread] = {}
+_trava_do_fundo = threading.Lock()
+
+
+def _volta_das_inscricoes(cfg):
+    extra = ["--portal", cfg.portal] if getattr(cfg, "portal", "") else []
+    extra += ["--por-segundo", str(cfg.emails_por_segundo)]
+    return lambda entidade: _rodar_programa(
+        cfg, "avisar_inscricoes.py", extra, entidade)
+
+
+def tarefa_das_inscricoes(cfg, *, uma_volta=None):
+    """A tarefa DO DIA: uma volta, dentro do laço. Se ainda há fila, o
+    resto vai para o fundo e o laço segue para o próximo sindicato."""
+    def executar(entidade: str) -> str:
+        codigo = (uma_volta or _volta_das_inscricoes(cfg))(entidade)
+        if codigo == AINDA_HA:
+            convocar(cfg, entidade)
+            return "avisar_inscricoes.py: ainda há fila; continua em fundo"
+        if codigo != 0:
+            raise RuntimeError(f"avisar_inscricoes.py saiu com {codigo}")
+        return "avisar_inscricoes.py saiu com 0"
+    return executar
+
+
+def convocar(cfg, entidade: str, *, uma_volta=None,
+             voltas: int = VOLTAS_DA_CONVOCACAO, espera: float = 5.0):
+    """Roda os avisos da inscrição desta entidade EM FUNDO, até esvaziar.
+
+    É o que o servidor chama quando o sindicato libera uma inscrição — o
+    convite não espera a rodada do dia — e o que a tarefa do dia chama
+    quando sobra fila. Devolve a thread, ou `None` se já há uma rodando
+    para esta entidade neste processo.
+    """
+    volta = uma_volta or _volta_das_inscricoes(cfg)
+    url = cfg.banco_url if cfg.tem_banco else ""
+
+    def roda() -> None:
+        if url:
+            # QUEM CHAMOU PODE AINDA ESTAR COM O ARRENDAMENTO (a tarefa do
+            # dia o solta logo depois de devolver): espera um pouco. Se
+            # continuar ocupado, é outra instância trabalhando — e a rodada
+            # do dia pega o que sobrar.
+            for _ in range(3):
+                if assumir(url, entidade, "inscricoes"):
+                    break
+                time.sleep(espera)
+            else:
+                log.info("avisos de inscrição de %s já estão com outra "
+                         "instância", entidade)
+                return
+        ok, detalhe = False, "não rodou"
+        try:
+            for _ in range(max(voltas, 1)):
+                codigo = volta(entidade)
+                if codigo != AINDA_HA:
+                    break
+                if url:
+                    renovar(url, entidade, "inscricoes")
+            ok = codigo in (0, AINDA_HA)
+            detalhe = f"avisar_inscricoes.py saiu com {codigo}"
+        except Exception as e:  # noqa: BLE001
+            log.exception("avisos de inscrição de %s falharam", entidade)
+            # Só o TIPO, como em `rodar_uma_vez`.
+            detalhe = f"falhou: {type(e).__name__}"
+        if url:
+            try:
+                registrar(url, entidade, "inscricoes", ok=ok, detalhe=detalhe)
+            except Exception:  # noqa: BLE001
+                log.exception("não deu para registrar os avisos de %s",
+                              entidade)
+
+    with _trava_do_fundo:
+        atual = _em_fundo.get(entidade)
+        if atual is not None and atual.is_alive():
+            return None
+        fio = threading.Thread(target=roda, daemon=True,
+                               name=f"protocol-inscricoes-{entidade}")
+        _em_fundo[entidade] = fio
+        fio.start()
+    return fio
+
+
 def tarefas_padrao(cfg):
     """As duas tarefas, ligadas às ferramentas que já existem.
 
@@ -269,54 +440,15 @@ def tarefas_padrao(cfg):
     segundo caminho para a mesma coisa. Dois caminhos divergem, e o que roda
     sozinho é o que ninguém olha.
     """
-    import os as _os
-    import sys as _sys
-    from pathlib import Path as _Path
-
-    raiz_do_repo = _Path(__file__).resolve().parent.parent
-
     def _rodar(programa: str, extra: list[str]):
         def executar(entidade: str) -> str:
-            comando = [
-                _sys.executable, str(raiz_do_repo / "ferramentas" / programa),
-                "--entidade", entidade, "--raiz", str(cfg.raiz),
-            ] + extra
-            # A CREDENCIAL VAI PELO AMBIENTE, NÃO PELA LINHA DE COMANDO.
-            # Em `argv` ela aparecia em `/proc/<pid>/cmdline` e, pior, no
-            # `str()` de `TimeoutExpired`, que carrega a lista inteira de
-            # argumentos — e esse texto era gravado e servido sem sessão.
-            # As duas ferramentas já leem PROTOCOL_DATABASE_URL por padrão;
-            # passar explícito mantém o comportamento mesmo quando a
-            # `Config` foi montada em código, e não só lida do ambiente.
-            ambiente = dict(_os.environ)
-            if cfg.banco_url:
-                ambiente["PROTOCOL_DATABASE_URL"] = cfg.banco_url
-            # O MODO ENSAIO TAMBÉM VAI, pelo mesmo motivo: é ele que deixa a
-            # ferramenta escrever o aviso em arquivo quando não há servidor
-            # de e-mail. Fora do ensaio ela se recusa — e a recusa vira
-            # falha registrada, que aparece em `/saude`.
-            if cfg.modo_ensaio:
-                ambiente["PROTOCOL_MODO_ENSAIO"] = "1"
-            r = subprocess.run(comando, capture_output=True, text=True,
-                               timeout=ARRENDAMENTO_SEGUNDOS - 60,
-                               env=ambiente)
-            # O STDOUT DESTAS FERRAMENTAS É RELATÓRIO PARA HUMANO, e por
-            # desenho contém CPF e e-mail de quem ficou sem aviso, e
-            # números de processo. Ele nunca vai para o `detalhe`, que é
-            # coluna lida por quem monitora, e só vai para o LOG depois de
-            # `sem_pessoa`. O agendador precisa do código de saída.
-            if r.stdout and r.stdout.strip():
-                log.info("%s em %s: %s", programa, entidade,
-                         sem_pessoa(r.stdout.strip()))
-            if r.stderr and r.stderr.strip():
-                log.warning("%s em %s (stderr): %s", programa, entidade,
-                            sem_pessoa(r.stderr.strip()))
-            if r.returncode not in (0, 1):
-                raise RuntimeError(f"{programa} saiu com {r.returncode}")
+            codigo = _rodar_programa(cfg, programa, extra, entidade)
+            if codigo not in (0, 1):
+                raise RuntimeError(f"{programa} saiu com {codigo}")
             # Código 1 é "rodou, mas algo ficou de fora" — e isso É uma falha
             # para o registro: alguém tem de olhar, e é o registro que avisa.
             # O QUE ficou de fora está no log, não aqui.
-            if r.returncode == 1:
+            if codigo == 1:
                 raise RuntimeError(f"{programa} saiu com 1")
             return f"{programa} saiu com 0"
         return executar
@@ -351,6 +483,9 @@ def tarefas_padrao(cfg):
         # A CÓPIA DE SEGURANÇA DOS DOCUMENTOS, para o segundo depósito. A
         # cópia diária do banco não inclui os PDFs.
         "copia": _rodar("copiar_cofre.py", []),
+        # OS AVISOS DA INSCRIÇÃO COM PRAZO: o convite a quem é alcançado, o
+        # lembrete perto do prazo e o resumo ao escritório.
+        "inscricoes": tarefa_das_inscricoes(cfg),
     }
 
 

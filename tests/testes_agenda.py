@@ -542,7 +542,105 @@ def teste_o_log_do_agendador_nao_carrega_cpf_email_nem_processo():
     print("  ok     o log diz quantos, nunca quem")
 
 
+
+def teste_o_convite_em_massa_continua_ate_esvaziar():
+    """30/11/2026. O convite de uma inscrição pode ser dezenas de milhares de
+    e-mails, no passo que o serviço de e-mail aceita: não cabe numa rodada.
+    A ferramenta sai com `AINDA_HA` quando o tempo dela acaba, e o trabalho
+    CONTINUA EM FUNDO — sem segurar as tarefas dos outros sindicatos, sem
+    duas voltas ao mesmo tempo, e com o resultado registrado no fim."""
+    secao("o convite em massa")
+    from types import SimpleNamespace
+
+    from servidor import agenda
+
+    checa("inscricoes" in agenda.TAREFAS, f"`inscricoes` não é tarefa: {agenda.TAREFAS}")
+    cfg = SimpleNamespace(tem_banco=True, banco_url=URL)
+    saidas, vistas = [agenda.AINDA_HA, agenda.AINDA_HA, 0], []
+
+    def volta(entidade):
+        # ENQUANTO RODA, o trabalho está arrendado: ninguém mais o assume.
+        vistas.append(agenda.assumir(URL, entidade, "inscricoes"))
+        return saidas.pop(0)
+
+    fio = agenda.convocar(cfg, "demo-a", uma_volta=volta, espera=0.01)
+    fio.join(10)
+    checa(saidas == [] and vistas == [False, False, False],
+          f"não rodou até esvaziar, ou rodou sem arrendar: restam {saidas}, {vistas}")
+    (e,) = [x for x in agenda.estado(URL, "demo-a") if x["tarefa"] == "inscricoes"]
+    checa(e["ultima_boa"] is not None and not e["ultima_falhou"],
+          f"esvaziou e não registrou como boa: {e}")
+    checa(agenda.assumir(URL, "demo-a", "inscricoes"), "terminou e ficou arrendado")
+    limpar()
+
+    # FALHOU: para, e a falha fica registrada — é o que aparece em /saude.
+    saidas = [agenda.AINDA_HA, 1, 0]
+    agenda.convocar(cfg, "demo-a", uma_volta=lambda e: saidas.pop(0), espera=0.01).join(10)
+    (e,) = [x for x in agenda.estado(URL, "demo-a") if x["tarefa"] == "inscricoes"]
+    checa(saidas == [0] and e["ultima_falhou"], f"a falha não parou, ou não foi registrada: {saidas} {e}")
+    limpar()
+
+    # JÁ ESTÁ COM OUTRA INSTÂNCIA: não roda por cima.
+    agenda.assumir(URL, "demo-a", "inscricoes", segundos=60)
+    rodou = []
+    agenda.convocar(cfg, "demo-a", uma_volta=lambda e: rodou.append(1) or 0,
+                    espera=0.01).join(10)
+    checa(rodou == [], "RODOU POR CIMA DE OUTRA INSTÂNCIA: a pessoa receberia dois convites")
+    limpar()
+
+    # NÃO VOLTA PARA SEMPRE: tem teto, e o resto fica para a rodada do dia.
+    quantas = []
+    agenda.convocar(cfg, "demo-a", uma_volta=lambda e: quantas.append(1) or agenda.AINDA_HA,
+                    espera=0.01, voltas=3).join(10)
+    checa(len(quantas) == 3, f"o teto de voltas não valeu: {len(quantas)}")
+
+    # A TAREFA DO DIA roda UMA volta e, se ainda há fila, passa para o fundo.
+    cfg2 = SimpleNamespace(tem_banco=True, banco_url=URL)
+    chamou = []
+    original = agenda.convocar
+    agenda.convocar = lambda c, ent, **k: chamou.append(ent)
+    try:
+        tarefa = agenda.tarefa_das_inscricoes(cfg2, uma_volta=lambda e: agenda.AINDA_HA)
+        checa("ainda" in tarefa("demo-a") and chamou == ["demo-a"],
+              f"a tarefa do dia não passou a fila para o fundo: {chamou}")
+        tarefa = agenda.tarefa_das_inscricoes(cfg2, uma_volta=lambda e: 0)
+        tarefa("demo-a")
+        checa(chamou == ["demo-a"], "sem fila, foi para o fundo assim mesmo")
+        try:
+            agenda.tarefa_das_inscricoes(cfg2, uma_volta=lambda e: 1)("demo-a")
+            checa(False, "a ferramenta saiu com 1 e a tarefa não falhou")
+        except RuntimeError:
+            pass
+    finally:
+        agenda.convocar = original
+    # O PASSO DO ENVIO é da configuração, e vai para a ferramenta.
+    from servidor.config import ConfiguracaoInvalida, carregar
+
+    base = {"PROTOCOL_RAIZ": "dados_portal", "PROTOCOL_MODO_ENSAIO": "1"}
+    checa(carregar(base).emails_por_segundo == 2
+          and carregar({**base, "PROTOCOL_EMAILS_POR_SEGUNDO": "8"}).emails_por_segundo == 8,
+          "a configuração não lê o passo do envio")
+    for torto in ("0", "-1", "muitos"):
+        try:
+            carregar({**base, "PROTOCOL_EMAILS_POR_SEGUNDO": torto})
+            checa(False, f"passo de envio {torto!r} passou na subida")
+        except ConfiguracaoInvalida:
+            pass
+    visto = []
+    original_rodar = agenda._rodar_programa
+    agenda._rodar_programa = lambda c, programa, extra, ent: visto.append((programa, extra)) or 0
+    try:
+        agenda._volta_das_inscricoes(carregar({**base, "PROTOCOL_EMAILS_POR_SEGUNDO": "8"}))("demo-a")
+    finally:
+        agenda._rodar_programa = original_rodar
+    checa(visto and visto[0][0] == "avisar_inscricoes.py"
+          and visto[0][1][visto[0][1].index("--por-segundo") + 1] == "8",
+          f"o passo não chegou à ferramenta: {visto}")
+    print("  ok     continua em fundo até esvaziar, arrendado, com teto e registro")
+
+
 TESTES = [
+    teste_o_convite_em_massa_continua_ate_esvaziar,
     teste_o_atraso_se_mede_pelo_relogio_do_banco,
     teste_o_agendador_sobe_e_desce_com_o_servidor,
     teste_duas_instancias_so_uma_roda,

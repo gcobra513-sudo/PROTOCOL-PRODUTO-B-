@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 
 import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
 import * as api from "../lib/envio";
+import { convitesDitos } from "../lib/painel";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
 
 export function Parceiros({ entidade, token }: { entidade: string; token: string }) {
@@ -311,6 +312,9 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
             </Botao>
             <Botao tipo="secundario" onClick={() => setAbrindo(false)}>Cancelar</Botao>
           </div>
+          <p className="text-[15px] text-tinta/80">
+            Ao abrir, os filiados alcançados que têm e-mail no cadastro do sindicato são avisados por e-mail.
+          </p>
         </div>
       ) : null}
       {erro ? <div className="mt-3"><Aviso tom="alerta">{erro}</Aviso></div> : null}
@@ -337,7 +341,8 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
                 <p className="text-[15px] text-tinta">
                   {c.escritorio.nome} quer abrir esta inscrição. Se você liberar,{" "}
                   <strong>{c.podem}</strong> {c.podem === 1 ? "filiado vê" : "filiados veem"} o convite
-                  e podem se inscrever até {api.diaDito(c.ate)}.
+                  e podem se inscrever até {api.diaDito(c.ate)}. Quem tem e-mail no cadastro do
+                  sindicato é avisado por e-mail, em nome do sindicato.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Botao tipo="principal" tamanho="pequeno" disabled={indo}
@@ -355,6 +360,9 @@ function Inscricoes({ entidade, token }: { entidade: string; token: string }) {
               Com {c.escritorio.nome} · <strong>{c.inscritos}</strong> {c.inscritos === 1 ? "inscrito" : "inscritos"} de{" "}
               {c.podem} que a base alcança
             </p>
+            {c.situacao === "aberta" && convitesDitos(c) ? (
+              <p className="mt-1 text-[15px] text-tinta/80">{convitesDitos(c)}</p>
+            ) : null}
             {c.aberta ? (
               <div className="mt-3 flex flex-wrap items-end gap-2">
                 <Campo rotulo="Prorrogar até" type="date" valor={novoPrazo[c.id] ?? ""}

@@ -1797,6 +1797,11 @@ export interface InscricaoAberta {
   inscritos: number;
   /** Quantos da base a tese ou ação alcança. */
   podem: number;
+  /** Quantos convites por e-mail já saíram. */
+  convidados: number;
+  /** Quantos alcançados não têm e-mail no sindicato; nulo enquanto o envio
+   *  não chegou ao fim. */
+  sem_email: number | null;
 }
 
 /** O que o ESCRITÓRIO propôs num sindicato, e em que pé está. */

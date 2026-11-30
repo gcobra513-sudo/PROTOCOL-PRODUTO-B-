@@ -35,6 +35,11 @@ AS REGRAS:
    e o apagamento a pedido tira a pessoa daqui (`remover_pessoa`).
 
 O ARQUIVO (`inscricoes.jsonl`) é uma linha por ato. Não guarda texto livre.
+
+OS AVISOS POR E-MAIL (`servidor/convocacao.py`) também anotam aqui — quem
+já foi convidado, quem já foi lembrado, até onde o escritório já foi
+avisado —, para que ninguém receba duas vezes e para que o apagamento a
+pedido, que já limpa este arquivo, leve isso junto.
 """
 from __future__ import annotations
 
@@ -370,3 +375,95 @@ def remover_pessoa(pasta: pathlib.Path, cpf: str) -> int:
         os.close(fd)
     tmp.replace(caminho)
     return saem
+
+
+# ------------------------------------------------ o que os avisos anotam
+#
+# NO MESMO ARQUIVO, de propósito: `remover_pessoa` e a varredura do
+# apagamento já passam por ele. Um segundo arquivo com CPF seria um segundo
+# lugar para esquecer de limpar.
+
+ATOS_DE_AVISO = ("convite", "lembrete")
+
+
+def anotar_avisos(pasta: pathlib.Path, ato: str, ident: str, cpfs, *,
+                  ainda_na_base, ate: str = "") -> int:
+    """Anota que estas pessoas receberam o aviso. Devolve quantas anotou.
+
+    `ainda_na_base(cpfs)` é chamada DENTRO da trava do apagamento, como em
+    `inscrever`: quem pediu para sair entre a conta de quem é alcançado e o
+    envio não volta ao arquivo."""
+    if ato not in ATOS_DE_AVISO:
+        raise ValueError(ato)
+    digitos = [validacao.so_digitos(c) for c in cpfs]
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        vivos = {validacao.so_digitos(c) for c in ainda_na_base(digitos)}
+        quando = _agora()
+        feitos = 0
+        for d in digitos:
+            if d and d in vivos:
+                _anexar(pasta, {"ato": ato, "id": ident, "cpf": d,
+                                "quando": quando, **({"ate": ate} if ate
+                                                     else {})})
+                feitos += 1
+    return feitos
+
+
+def convidados(pasta: pathlib.Path, ident: str) -> set[str]:
+    return {str(r.get("cpf") or "") for r in _linhas(pasta)
+            if r.get("ato") == "convite" and r.get("id") == ident}
+
+
+def lembrados(pasta: pathlib.Path, ident: str, ate: str) -> set[str]:
+    """Quem já foi lembrado DESTE prazo. Prorrogada, o prazo é outro."""
+    return {str(r.get("cpf") or "") for r in _linhas(pasta)
+            if r.get("ato") == "lembrete" and r.get("id") == ident
+            and r.get("ate") == ate}
+
+
+def anotar_rodada(pasta: pathlib.Path, ident: str, *, sem_email: int) -> None:
+    """Quantos alcançados o sindicato não tem como avisar por e-mail. É o
+    número que o gestor precisa ver: são os que só sabem pelo portal."""
+    _anexar(pasta, {"ato": "rodada", "id": ident, "sem_email": int(sem_email),
+                    "quando": _agora()})
+
+
+def envio(pasta: pathlib.Path, ident: str) -> dict:
+    """Para a tela do sindicato: quantos convites saíram, e quantos
+    alcançados não têm e-mail (`None` enquanto nenhuma rodada contou)."""
+    saiu, sem = 0, None
+    for r in _linhas(pasta):
+        if r.get("id") != ident:
+            continue
+        if r.get("ato") == "convite":
+            saiu += 1
+        elif r.get("ato") == "rodada":
+            sem = int(r.get("sem_email") or 0)
+    return {"convidados": saiu, "sem_email": sem}
+
+
+def novos_para_o_escritorio(pasta: pathlib.Path, ident: str) -> int:
+    """Quantos dos inscritos de HOJE entraram depois do último resumo
+    mandado ao escritório."""
+    ultimo, entrou = "", {}
+    for r in _linhas(pasta):
+        if r.get("id") != ident:
+            continue
+        ato, quando = r.get("ato"), str(r.get("quando") or "")
+        if ato == "resumo":
+            ultimo = quando
+        elif ato == "inscrita":
+            entrou[str(r.get("cpf") or "")] = (quando, ultimo)
+        elif ato == "saiu":
+            entrou.pop(str(r.get("cpf") or ""), None)
+    # "Depois do último resumo" é pela ORDEM NO ARQUIVO, não pelo relógio:
+    # duas linhas no mesmo segundo teriam a mesma hora.
+    return sum(1 for _quando, resumo_de_entao in entrou.values()
+               if resumo_de_entao == ultimo)
+
+
+def anotar_resumo(pasta: pathlib.Path, ident: str) -> None:
+    # O instante com fração: `novos_para_o_escritorio` distingue um resumo
+    # do outro por ele, e dois no mesmo segundo se confundiriam.
+    _anexar(pasta, {"ato": "resumo", "id": ident,
+                    "quando": dt.datetime.now(dt.UTC).isoformat()})

@@ -3142,6 +3142,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "situacao": c.situacao,
                 "inscritos": len(chamadas.inscritos(pasta, c.id)),
                 "podem": alcance.get(c.referencia, 0),
+                # QUANTOS CONVITES SAÍRAM POR E-MAIL, e quantos alcançados
+                # o sindicato não tem como avisar (nulo até a primeira
+                # rodada contar). Contagens.
+                **chamadas.envio(pasta, c.id),
             } for c in reversed(todas_)],
             "opcoes": list(_opcoes_de_inscricao(ent).values()),
             "escritorios": [{"id": e.id, "nome": e.nome}
@@ -3173,6 +3177,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     ate=str(corpo.get("ate") or ""), quem=quem)
                 log.info("inscrição aberta ent=%s ref=%s ate=%s",
                          ent.apelido, c.referencia, c.ate)
+                _convocar(ent)
             elif ato == "prorrogar":
                 c = chamadas.prorrogar(pasta, ident,
                                        str(corpo.get("ate") or ""))
@@ -3185,6 +3190,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 log.info("proposta de inscrição liberada ent=%s ref=%s",
                          ent.apelido, c.referencia)
                 _avisar_o_escritorio_da_proposta(ent, c, liberada=True)
+                _convocar(ent)
             elif ato == "nao_liberar":
                 c = chamadas.nao_liberar(pasta, ident)
                 _avisar_o_escritorio_da_proposta(ent, c, liberada=False)
@@ -3194,6 +3200,19 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(422, str(e)) from None
         return {"id": c.id, "ate": c.ate, "encerrada": c.encerrada,
                 "situacao": c.situacao}
+
+    def _convocar(ent: entidades.Entidade) -> None:
+        """O CONVITE NÃO ESPERA A RODADA DO DIA: aberta a inscrição, os
+        avisos começam a sair em fundo (`agenda.convocar`). Só onde o
+        agendador está ligado — é ele que continua o que este começar."""
+        if not cfg.agendar:
+            return
+        try:
+            agenda.convocar(cfg, ent.apelido)
+        except Exception:  # noqa: BLE001
+            # A inscrição já está aberta; a rodada do dia manda os avisos.
+            log.exception("não deu para começar os avisos da inscrição "
+                          "ent=%s", ent.apelido)
 
     def _avisar_o_escritorio_da_proposta(ent: entidades.Entidade, c, *,
                                          liberada: bool) -> None:

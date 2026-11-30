@@ -37,6 +37,7 @@ import {
   resumoDoRolVigente,
   atalhoDoGargalo,
   horaDosNumeros,
+  convitesDitos,
 } from "./painel";
 
 function g(quem: string, o_que: string, n: number): Gargalo {
@@ -699,5 +700,32 @@ describe("a hora dos números do painel", () => {
   });
   it("de outro dia, diz o dia", () => {
     expect(horaDosNumeros(new Date("2026-11-29T23:10:00").toISOString(), agora)).toBe("Números de 29/11, 23:10");
+  });
+});
+
+describe("o que o gestor lê sobre os convites por e-mail", () => {
+  it("antes da primeira rodada, diz que estão saindo — não inventa zero", () => {
+    expect(convitesDitos({ convidados: 0, sem_email: null, aberta: true })).toBe(
+      "Os convites por e-mail começam a sair em instantes.",
+    );
+  });
+  it("com a rodada feita, diz quantos saíram e quantos não têm e-mail", () => {
+    expect(convitesDitos({ convidados: 312, sem_email: 40, aberta: true })).toBe(
+      "Convite por e-mail enviado a 312 filiados. 40 alcançados não têm e-mail no cadastro do sindicato: só veem o convite se entrarem no portal.",
+    );
+    expect(convitesDitos({ convidados: 1, sem_email: 1, aberta: true })).toBe(
+      "Convite por e-mail enviado a 1 filiado. 1 alcançado não tem e-mail no cadastro do sindicato: só vê o convite se entrar no portal.",
+    );
+    expect(convitesDitos({ convidados: 5, sem_email: 0, aberta: true })).toBe(
+      "Convite por e-mail enviado a 5 filiados.",
+    );
+  });
+  it("no meio do envio, não afirma quantos faltam", () => {
+    expect(convitesDitos({ convidados: 2000, sem_email: null, aberta: true })).toBe(
+      "Convite por e-mail enviado a 2000 filiados até agora; o envio continua.",
+    );
+  });
+  it("encerrada sem ter enviado nada, não diz nada", () => {
+    expect(convitesDitos({ convidados: 0, sem_email: null, aberta: false })).toBe("");
   });
 });
