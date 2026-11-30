@@ -43,7 +43,7 @@ RAIZ = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
 
 from nucleo import entendimentos  # noqa: E402
-from servidor import entidades, rol, validacao  # noqa: E402
+from servidor import entidades, rol, validacao, trocas  # noqa: E402
 
 
 class Recusado(Exception):
@@ -138,11 +138,26 @@ def criar(raiz: pathlib.Path, catalogo: pathlib.Path, args) -> int:
         raise Recusado(f"o catálogo não carrega com essas categorias: {e}") \
             from None
 
+    # OS DOMÍNIOS, CONFERIDOS ANTES DE CRIAR: tudo ou nada.
+    dominios: list[str] = []
+    for pedido in getattr(args, "dominio", None) or []:
+        alvo = rol.dominio_registravel("x@" + pedido.strip().lstrip("@"))
+        if not rol.email_serve("x@" + alvo) or " " in pedido.strip():
+            raise Recusado(f"{pedido!r} não é um domínio de e-mail")
+        if alvo in rol.PROVEDORES_COMUNS:
+            raise Recusado(
+                f"{alvo} é um provedor comum: nele o limite por domínio já "
+                f"não se aplica, e confiar nele não quer dizer nada")
+        if alvo not in dominios:
+            dominios.append(alvo)
+
     ent = cadastro.criar(apelido, args.nome, categorias=tuple(args.categoria))
     pasta = ent.pasta(raiz)
     pasta.mkdir(parents=True, exist_ok=True, mode=0o700)
     for cpf, email in gestores:
         rol.nomear_gestor(pasta, cpf, email)
+    for alvo in dominios:
+        trocas.confiar_dominio(pasta, alvo)
 
     demonstracao = apelido.startswith(entidades.PREFIXO_DEMO)
     print(f"criado: {ent.apelido} — {ent.nome}")
@@ -151,6 +166,9 @@ def criar(raiz: pathlib.Path, catalogo: pathlib.Path, args) -> int:
           f"{len(achado.entendimentos)} entendimento(s))")
     for cpf, email in gestores:
         print(f"  gestor: {_cpf_mascarado(cpf)}  {email}")
+    for alvo in dominios:
+        print(f"  domínio confiado: {alvo} — quem tiver e-mail nele entra "
+              f"pela planilha sem esperar conferência")
     if not achado.acoes and not achado.entendimentos:
         # Não é recusa: a carreira pode estar contratada antes de o jurídico
         # preencher o catálogo dela. Mas quem cria precisa saber que, hoje,
@@ -325,6 +343,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--gestor", action="append", default=[],
                    metavar="CPF=EMAIL",
                    help="quem abre o painel (repita para mais de um)")
+    c.add_argument("--dominio", action="append", default=[],
+                   metavar="DOMINIO",
+                   help="domínio de e-mail do órgão ou da cooperativa, em "
+                        "que este sindicato tem muita gente (repita para "
+                        "mais de um). Fora dos provedores comuns, um domínio "
+                        "só recebe três pessoas sem conferência")
 
     k = sub.add_parser("carreiras",
                        help="troca as carreiras contratadas de um sindicato")
