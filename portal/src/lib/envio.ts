@@ -627,6 +627,8 @@ export interface MinhasAcoes {
   encaminhamentos?: Encaminhamento[];
   /** Inscrições abertas pelo sindicato que alcançam esta pessoa. */
   inscricoes?: Convite[];
+  /** Se a pessoa recebe por e-mail os convites e lembretes de inscrição. */
+  avisos_de_inscricao?: boolean;
   aviso: string;
 }
 
@@ -649,6 +651,16 @@ export interface Convite {
   falta: string[];
   /** A pessoa ainda não enviou o cadastro: inscrever-se não basta. */
   sem_cadastro?: boolean;
+}
+
+/** O filiado diz se quer receber por e-mail os avisos de inscrição. */
+export async function preferirAvisos(token: string, receber: boolean): Promise<void> {
+  const r = await fetch(`${BASE}/api/avisos-de-inscricao`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ receber }),
+  });
+  if (!r.ok) throw new ErroDoServidor("não foi possível gravar a sua escolha", r.status);
 }
 
 /** Entra numa inscrição aberta, ou sai dela. */
@@ -989,6 +1001,7 @@ export async function minhasAcoes(token: string): Promise<MinhasAcoes> {
     oportunidades: corpo.oportunidades ?? [],
     pendencias: corpo.pendencias ?? [],
     inscricoes: Array.isArray(corpo.inscricoes) ? corpo.inscricoes : [],
+    avisos_de_inscricao: corpo.avisos_de_inscricao !== false,
     aviso: corpo.aviso ?? "",
   };
 }
@@ -1860,7 +1873,7 @@ export const manterPropostas = (apelido: string, token: string, corpo: Record<st
 
 export interface VisaoDasInscricoes {
   chamadas: InscricaoAberta[];
-  opcoes: { referencia: string; rotulo: string; trilha: string }[];
+  opcoes: { referencia: string; rotulo: string; trilha: string; podem?: number }[];
   escritorios: { id: string; nome: string }[];
 }
 

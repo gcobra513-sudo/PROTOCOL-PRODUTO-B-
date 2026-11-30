@@ -773,3 +773,14 @@ export function convitesDitos(c: { convidados: number; sem_email: number | null;
     ? `${enviado} 1 alcançado não tem e-mail no cadastro do sindicato: só vê o convite se entrar no portal.`
     : `${enviado} ${c.sem_email} alcançados não têm e-mail no cadastro do sindicato: só veem o convite se entrarem no portal.`;
 }
+
+/** Quantos e-mails uma inscrição pode mandar, dito antes de o gestor abrir
+ *  ou liberar: um convite por alcançado e, perto do prazo, um lembrete a
+ *  quem não se inscreveu. "Até", porque quem não tem e-mail não recebe. */
+export function emailsDaInscricao(podem: number): string {
+  if (!podem) return "";
+  const n = podem.toLocaleString("pt-BR");
+  return podem === 1
+    ? "Isto manda até 1 e-mail de convite e, perto do prazo, até 1 de lembrete."
+    : `Isto manda até ${n} e-mails de convite e, perto do prazo, até ${n} de lembrete.`;
+}

@@ -38,6 +38,7 @@ import {
   atalhoDoGargalo,
   horaDosNumeros,
   convitesDitos,
+  emailsDaInscricao,
 } from "./painel";
 
 function g(quem: string, o_que: string, n: number): Gargalo {
@@ -727,5 +728,15 @@ describe("o que o gestor lê sobre os convites por e-mail", () => {
   });
   it("encerrada sem ter enviado nada, não diz nada", () => {
     expect(convitesDitos({ convidados: 0, sem_email: null, aberta: false })).toBe("");
+  });
+});
+
+describe("quantos e-mails a inscrição manda", () => {
+  it("diz o número antes de abrir, e cala quando não alcança ninguém", () => {
+    expect(emailsDaInscricao(0)).toBe("");
+    expect(emailsDaInscricao(1)).toBe("Isto manda até 1 e-mail de convite e, perto do prazo, até 1 de lembrete.");
+    expect(emailsDaInscricao(40000)).toBe(
+      "Isto manda até 40.000 e-mails de convite e, perto do prazo, até 40.000 de lembrete.",
+    );
   });
 });

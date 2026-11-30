@@ -3260,7 +3260,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _auditar(ent, "ver_inscricoes", quem_hash=_sessao_de(pedido).cpf_hash)
         pasta = ent.pasta(cfg.raiz)
         todas_ = chamadas.todas(pasta)
-        alcance = _retrato_da_base(ent)["alcance"] if todas_ else {}
+        alcance = _retrato_da_base(ent)["alcance"]
         hoje = chamadas._hoje()
         cadastro_deles = escritorios.cadastrados(pasta)
         nomes = {e.id: e.nome for e in cadastro_deles}
@@ -3279,7 +3279,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 # rodada contar). Contagens.
                 **chamadas.envio(pasta, c.id),
             } for c in reversed(todas_)],
-            "opcoes": list(_opcoes_de_inscricao(ent).values()),
+            # CADA OPÇÃO DIZ QUANTOS ALCANÇA: abrir manda e-mail a essa
+            # gente toda, e o gestor vê o número antes de clicar.
+            "opcoes": [{**o, "podem": alcance.get(o["referencia"], 0)}
+                       for o in _opcoes_de_inscricao(ent).values()],
             "escritorios": [{"id": e.id, "nome": e.nome}
                             for e in cadastro_deles],
         }

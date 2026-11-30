@@ -5745,6 +5745,11 @@ def teste_a_inscricao_de_ponta_a_ponta():
     daqui_a = lambda dias: (dt.date.today() + dt.timedelta(days=dias)).isoformat()  # noqa: E731
 
     antes = cliente.get(rota, headers=g()).json()
+    # QUANTOS E-MAILS ABRIR VAI MANDAR: cada opção diz quantos alcança, antes
+    # de o gestor clicar.
+    checa(all(isinstance(o.get("podem"), int) for o in antes["opcoes"])
+          and next(o for o in antes["opcoes"] if o["referencia"] == "GIFA-2006")["podem"] >= 2,
+          f"as opções não dizem quantos cada uma alcança: {antes['opcoes']}")
     checa(antes["chamadas"] == [] and any(o["referencia"] == "GIFA-2006" for o in antes["opcoes"])
           and {e["id"] for e in antes["escritorios"]} == {"exemplo-a", "exemplo-b"},
           f"antes de abrir: {str(antes)[:300]}")
