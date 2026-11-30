@@ -74,6 +74,7 @@ from . import (
     escritorios,
     identidade,
     ingestao,
+    ocr,
     remetente,
     retrato,
     rol,
@@ -4000,6 +4001,41 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "o arquivo deste documento não está mais na entrega — a pessoa "
             "pode ter enviado outro no lugar",
         )
+
+    @app.get("/api/entidade/{apelido}/conferencia/{doc_id}/sugestao")
+    def sugerir_a_leitura(apelido: str, doc_id: str,
+                          pedido: Request) -> dict:
+        """O QUE A MÁQUINA LEU da imagem, para o gestor CONFERIR em vez de
+        digitar (`servidor/ocr.py`).
+
+        É SUGESTÃO: nada daqui é gravado. O que vira fato é o que o gestor
+        registrar, na rota de baixo, do mesmo jeito de sempre — com o
+        documento aberto ao lado. Só quem pode abrir o documento pede a
+        sugestão dele, e o pedido fica registrado como uma leitura.
+        """
+        ent = _gestor_de(apelido, pedido)
+        _exigir_banco_para_conferir()
+        linha = _documento_da_fila(ent, doc_id)
+        _auditar(ent, "sugerir_leitura",
+                 quem_hash=_sessao_de(pedido).cpf_hash,
+                 alvo_hash=portao.marcar_cpf(linha["cpf"]))
+        if not ocr.disponivel():
+            return {"disponivel": False, "leu": False, "campos": {},
+                    "divergentes": []}
+        guarda = cofres.padrao(cfg.raiz)
+        digitos = conta.so_digitos(linha["cpf"])
+        corpo = next((c for c in (guarda.ler(ent, digitos, n)
+                                  for n in guarda.nomes(ent, digitos))
+                      if hashlib.sha256(c).hexdigest() == linha["sha256"]),
+                     None)
+        if corpo is None:
+            raise _problema(404, "o arquivo deste documento não está mais "
+                                 "na entrega")
+        lido = ocr.ler(corpo)
+        campos = ocr.sugerir(linha["tipo"], lido.texto)
+        return {"disponivel": True, "leu": bool(lido.texto),
+                "divergentes": campos.pop("_divergentes", []),
+                "campos": campos}
 
     @app.post("/api/entidade/{apelido}/conferencia/{doc_id}")
     def registrar_leitura_humana(

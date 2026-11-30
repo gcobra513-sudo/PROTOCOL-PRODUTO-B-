@@ -17,6 +17,13 @@ RUN cd portal && VITE_API=/ npx vite build --outDir /portal-pronto --emptyOutDir
 
 FROM python:3.13-slim-bookworm
 WORKDIR /app
+# O LEITOR DE DOCUMENTO DIGITALIZADO (`servidor/ocr.py`): o Tesseract, com o
+# português, e o poppler para tirar a imagem da página. Roda AQUI, no
+# servidor: o documento não sai para serviço de ninguém.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      tesseract-ocr tesseract-ocr-por poppler-utils \
+ && rm -rf /var/lib/apt/lists/*
 # A TRAVA DO SERVIDOR, com impressão digital de cada pacote: a imagem de
 # amanhã instala exatamente o que a suíte testou hoje.
 COPY servidor/requirements.lock servidor/requirements.lock

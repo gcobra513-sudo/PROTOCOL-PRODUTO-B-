@@ -1695,3 +1695,42 @@ export async function mandarIdentidade(token: string, arquivo: File): Promise<vo
     throw new ErroDoServidor(d?.detail?.erro ?? "não foi possível enviar o documento", r.status);
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// O QUE A MÁQUINA LEU de um documento digitalizado, para o gestor CONFERIR em
+// vez de digitar. É sugestão: nada é gravado até ele registrar.
+
+export interface SugestaoDeLeitura {
+  /** O servidor tem o leitor de imagem instalado? */
+  disponivel: boolean;
+  /** Conseguiu tirar algum texto da imagem? */
+  leu: boolean;
+  campos: Record<string, { valor: string; trecho: string }>;
+  /** Campos em que o documento traz mais de um valor: não se escolhe. */
+  divergentes: string[];
+}
+
+/** Nunca falha para quem chama: sem sugestão, o gestor digita como antes. */
+export async function sugerirLeitura(
+  apelido: string,
+  token: string,
+  id: string,
+): Promise<SugestaoDeLeitura | null> {
+  try {
+    const r = await fetch(
+      `${BASE}/api/entidade/${encodeURIComponent(apelido)}/conferencia/${encodeURIComponent(id)}/sugestao`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!r.ok) return null;
+    const d = await r.json();
+    return {
+      disponivel: d.disponivel === true,
+      leu: d.leu === true,
+      campos: d.campos && typeof d.campos === "object" ? d.campos : {},
+      divergentes: Array.isArray(d.divergentes) ? d.divergentes.map(String) : [],
+    };
+  } catch {
+    return null;
+  }
+}

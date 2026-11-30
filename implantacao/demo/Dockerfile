@@ -23,6 +23,7 @@ RUN cd portal && VITE_API=/ npx vite build --outDir /portal-pronto --emptyOutDir
 FROM python:3.13-slim-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends postgresql \
+      tesseract-ocr tesseract-ocr-por poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # A TRAVA, com as impressões digitais: a imagem instala as mesmas versões
