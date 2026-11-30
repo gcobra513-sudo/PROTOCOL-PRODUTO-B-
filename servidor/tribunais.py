@@ -330,6 +330,66 @@ def ler_stf(corpo: bytes, *, minimo: int = MINIMO_DO_STF) -> list[TemaLido]:
     return list(temas.values())
 
 
+# A TESE DO STF. A tabela "todos os temas" traz a DATA da tese; o texto fica
+# numa página por tema. Mil e quinhentos pedidos por dia seriam abuso da
+# porta do tribunal: só se busca a tese dos temas que os catálogos
+# ACOMPANHAM, e só enquanto não a temos.
+
+PAGINA_DA_TESE_DO_STF = ("https://portal.stf.jus.br/jurisprudenciaRepercussao/"
+                         "verTeseTema.asp?numTema={numero}")
+
+
+def ler_tese_do_stf(corpo: bytes, numero: str) -> str:
+    """O texto da tese de UM tema, como o tribunal escreveu. Vazio se o
+    tema ainda não tem tese. Página que não é a deste tema, ou que mudou de
+    forma, é recusada: tese de um tema atribuída a outro é pior que tese
+    nenhuma."""
+    # A PÁGINA VEM EM LATIN-1 (medido em 30/11/2026), sem dizer. Lida como
+    # UTF-8, "É desnecessária" vira "� desnecess�ria".
+    pagina = corpo.decode("cp1252", "replace")
+    cabecalho = tuple(_texto(c) for c in
+                      re.findall(r"<th[^>]*>(.*?)</th>", pagina, flags=re.S))
+    if cabecalho != ("Tema", "Leading Case", "Tese"):
+        raise FonteIlegivel(
+            f"a página da tese do STF mudou de forma: {list(cabecalho)[:6]}")
+    miolo = pagina[pagina.find("<tbody"):]
+    celulas = re.findall(r"<td[^>]*>(.*?)</td>", miolo, flags=re.S)
+    if len(celulas) != 3:
+        raise FonteIlegivel(
+            f"a página da tese do STF veio com {len(celulas)} colunas")
+    if _texto(celulas[0]).lstrip("0") != str(numero).lstrip("0"):
+        raise FonteIlegivel(
+            f"pedi a tese do tema {numero} e a página é de outro tema")
+    return _texto(celulas[2])
+
+
+def completar_teses_do_stf(temas: list[TemaLido], *, acompanhados: set[str],
+                           anteriores: list[TemaLido] | None,
+                           baixar) -> tuple[list[TemaLido], int]:
+    """(os temas, com a tese dos acompanhados; quantas buscas falharam).
+
+    `baixar(numero)` devolve a página da tese. A tese já guardada é
+    aproveitada enquanto o julgamento for o mesmo (a mesma data). Falha na
+    busca não derruba a leitura: o tema fica sem tese, e a conta volta."""
+    import dataclasses
+
+    guardadas = {t.numero: t for t in anteriores or () if t.tese}
+    saida, falharam = [], 0
+    for t in temas:
+        if t.numero in acompanhados and t.julgado_em and not t.tese:
+            antes = guardadas.get(t.numero)
+            if antes is not None and antes.julgado_em == t.julgado_em:
+                t = dataclasses.replace(t, tese=antes.tese)
+            else:
+                try:
+                    t = dataclasses.replace(
+                        t, tese=ler_tese_do_stf(baixar(t.numero), t.numero))
+                except (FonteIlegivel, OSError):
+                    falharam += 1
+        saida.append(t)
+    return saida, falharam
+
+
 def mudancas(antes: list[TemaLido] | None,
              depois: list[TemaLido]) -> list[Mudanca]:
     """O que mudou da leitura anterior para esta. Sem anterior, nada."""

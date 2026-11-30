@@ -436,8 +436,16 @@ function LinhaDaTese({
               {tese.questao ? <p><strong className="text-tinta">Questão:</strong> {tese.questao}</p> : null}
               {tese.tese ? (
                 <p><strong className="text-tinta">Tese:</strong> {tese.tese}</p>
-              ) : tese.tipo === "tema" ? (
+              ) : tese.no_tribunal?.tese ? null : tese.tipo === "tema" ? (
                 <p>Ainda não há tese fixada.</p>
+              ) : null}
+              {tese.no_tribunal?.tese && tese.no_tribunal.tese !== tese.tese ? (
+                // AO LADO da do catálogo, com a origem dita: esta é a
+                // letra do tribunal, não a leitura que um advogado conferiu.
+                <p>
+                  <strong className="text-tinta">Tese, como o {tese.tribunal} publicou:</strong>{" "}
+                  {tese.no_tribunal.tese}
+                </p>
               ) : null}
               {tese.fonte ? <p className="text-sm text-tinta/60">Fonte: {tese.fonte}</p> : null}
             </div>

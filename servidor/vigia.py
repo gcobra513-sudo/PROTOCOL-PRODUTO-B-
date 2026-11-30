@@ -163,6 +163,9 @@ def _lido_dos_tribunais(catalogo, raiz: pathlib.Path) -> dict[str, dict]:
             "decidido": bool(lido and lido.situacao in ("julgado", "transitado")),
             "julgado_em": lido.julgado_em if lido else "",
             "afetado_em": lido.afetado_em if lido else "",
+            # A TESE COMO O TRIBUNAL PUBLICOU. Vai AO LADO da do catálogo:
+            # a do catálogo é a que um advogado conferiu, e esta não a troca.
+            "tese": lido.tese if lido else "",
             "lido_em": leitura.lido_em,
             "fonte": leitura.fonte,
             "diverge": bool(achados),

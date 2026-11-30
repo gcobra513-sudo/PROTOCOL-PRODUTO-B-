@@ -756,6 +756,8 @@ export interface Tese {
 }
 
 export interface NoTribunal {
+  /** O texto da tese como o tribunal publicou; vazio se ele não publicou. */
+  tese?: string;
   /** A palavra do tribunal ("Mérito Julgado", "Em Julgamento"…). */
   situacao: string;
   decidido: boolean;
