@@ -454,6 +454,33 @@ def semear(api: str, url: str, raiz: pathlib.Path) -> list[tuple[str, str]]:
                json={"acao": ACAO, "escritorio": "exemplo-a"},
                headers={"Authorization": f"Bearer {token(gestor)}"})
     r.raise_for_status()
+    # O MODELO DE PROCURAÇÃO, pela porta da frente: o escritório A envia o
+    # da ação (o gestor libera, e os filiados encaminhados já baixam) e um
+    # geral, que fica ESPERANDO — para quem apresenta ter o que liberar.
+    # Texto declaradamente fictício, sem nome de advogado nem OAB.
+    def modelo(linha_do_modelo: str) -> bytes:
+        return te._pdf([
+            "PROCURAÇÃO — MODELO DE EXEMPLO (FICTÍCIO)", linha_do_modelo,
+            "OUTORGANTE: ______________________  CPF: ______________",
+            "OUTORGADO: Escritório de Exemplo A (fictício).",
+            "PODERES: representar o outorgante na ação indicada.",
+            "Local e data: ____________   Assinatura: ______________",
+            "Este arquivo é de demonstração e não tem valor jurídico."])
+
+    do_advogado = {"Authorization": f"Bearer {token(advogado)}"}
+    for acao_do_modelo, dizer in ((ACAO, "Para a ação de exemplo."),
+                                   ("", "Modelo geral do escritório.")):
+        r = c.post(f"/api/entidade/{APELIDO}/escritorio/procuracao",
+                   data={"acao": acao_do_modelo}, headers=do_advogado,
+                   files={"arquivo": ("procuracao.pdf", modelo(dizer),
+                                      "application/pdf")})
+        r.raise_for_status()
+        if acao_do_modelo:
+            c.post(f"/api/entidade/{APELIDO}/procuracoes",
+                   json={"ato": "liberar", "escritorio": "exemplo-a",
+                         "acao": acao_do_modelo, "sha": r.json()["sha"]},
+                   headers={"Authorization": f"Bearer {token(gestor)}"}
+                   ).raise_for_status()
     # DOIS FILIADOS SE CADASTRAM DEPOIS DA TRIAGEM: são eles que o painel
     # mostra como "ainda não encaminhados", para quem apresenta ter um
     # botão de encaminhar para apertar.

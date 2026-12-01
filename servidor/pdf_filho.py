@@ -21,6 +21,78 @@ PAGINAS = 600
 CARACTERES = 4_000_000
 
 
+#: Ações que um PDF dispara sozinho ou a um clique, e que não cabem num
+#: documento que um terceiro manda para outra pessoa abrir.
+_ACOES = ("/JavaScript", "/Launch", "/ImportData", "/SubmitForm", "/Rendition")
+
+
+def _acao_ativa(acao, fundo: int = 0) -> bool:
+    """Esta ação (ou uma encadeada em `/Next`) é das que executam algo?"""
+    try:
+        acao = acao.get_object()
+        if fundo > 8 or not hasattr(acao, "get"):
+            return False
+        if str(acao.get("/S")) in _ACOES or "/JS" in acao:
+            return True
+        proxima = acao.get("/Next")
+        if isinstance(proxima, list):
+            return any(_acao_ativa(p, fundo + 1) for p in proxima)
+        return proxima is not None and _acao_ativa(proxima, fundo + 1)
+    except Exception:  # noqa: BLE001
+        # NÃO DEU PARA LER A AÇÃO: na dúvida, é ativa. Quem pergunta por
+        # isto vai entregar o arquivo a outra pessoa.
+        return True
+
+
+def _conteudo_ativo(leitor, total: int) -> str:
+    """Diz, numa palavra, o que este PDF tem que executa ou esconde coisa:
+    "script", "abrir" (ação ao abrir), "embutido" (arquivo dentro) — ou "".
+
+    Olha o que o leitor de PDF de fato dispara: o catálogo (ao abrir, ações
+    adicionais, a árvore de nomes) e as anotações e ações de cada página.
+    Procurar a palavra nos bytes não serviria: o conteúdo pode estar em
+    fluxo comprimido.
+    """
+    try:
+        raiz = leitor.trailer["/Root"].get_object()
+        nomes = raiz.get("/Names")
+        nomes = nomes.get_object() if nomes is not None else {}
+        if "/JavaScript" in nomes:
+            return "script"
+        if "/EmbeddedFiles" in nomes:
+            return "embutido"
+        if "/AA" in raiz:
+            return "abrir"
+        abrir_ = raiz.get("/OpenAction")
+        if abrir_ is not None:
+            alvo = abrir_.get_object()
+            # Ir a uma página ao abrir (uma lista de destino) é inofensivo.
+            if not isinstance(alvo, list):
+                return "script" if _acao_ativa(alvo) else ""
+        formulario = raiz.get("/AcroForm")
+        if formulario is not None and "/XFA" in formulario.get_object():
+            return "script"
+        for i in range(min(total, PAGINAS)):
+            pagina = leitor.pages[i]
+            if "/AA" in pagina:
+                return "abrir"
+            for anot in pagina.get("/Annots") or ():
+                anot = anot.get_object()
+                if str(anot.get("/Subtype")) in ("/FileAttachment", "/RichMedia",
+                                                 "/Screen", "/Movie", "/Sound"):
+                    return "embutido"
+                if "/AA" in anot:
+                    return "script"
+                acao = anot.get("/A")
+                if acao is not None and _acao_ativa(acao):
+                    return "script"
+    except MemoryError:
+        raise
+    except Exception:  # noqa: BLE001
+        return "ilegivel"
+    return ""
+
+
 def abrir(corpo: bytes) -> dict:
     try:
         from pypdf import PdfReader
@@ -38,6 +110,7 @@ def abrir(corpo: bytes) -> dict:
         return {"abre": False}
     if not total:
         return {"abre": False}
+    ativo = _conteudo_ativo(leitor, total)
     pedacos: list[str] = []
     tamanho = 0
     try:
@@ -53,8 +126,8 @@ def abrir(corpo: bytes) -> dict:
         raise
     except Exception:  # noqa: BLE001
         # Abre, tem página, e o texto não sai: é o caso de uma pessoa ler.
-        return {"abre": True, "paginas": total, "texto": None}
-    return {"abre": True, "paginas": total,
+        return {"abre": True, "paginas": total, "texto": None, "ativo": ativo}
+    return {"abre": True, "paginas": total, "ativo": ativo,
             "texto": "\n".join(pedacos)[:CARACTERES]}
 
 

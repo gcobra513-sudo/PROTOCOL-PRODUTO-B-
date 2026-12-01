@@ -54,6 +54,11 @@ class Aberto:
     texto: str | None = ""
     #: A biblioteca de PDF não está instalada neste servidor.
     sem_pypdf: bool = False
+    #: O que o arquivo tem que EXECUTA ou esconde coisa ("script", "abrir",
+    #: "embutido", "ilegivel"), ou "". Só importa a quem vai ENTREGAR o
+    #: arquivo a outra pessoa (o modelo de procuração): o documento que o
+    #: filiado manda de si mesmo é lido por máquina e por gente do sindicato.
+    ativo: str = ""
 
 
 _NAO_ABRE = Aberto(abre=False)
@@ -111,8 +116,11 @@ def _abrir(corpo: bytes) -> Aberto:
     if r.get("abre") is not True:
         return _NAO_ABRE
     texto = r.get("texto")
+    ativo = r.get("ativo")
     return Aberto(abre=True, paginas=int(r.get("paginas") or 0),
-                  texto=texto if isinstance(texto, str) else None)
+                  texto=texto if isinstance(texto, str) else None,
+                  # Resposta sem o campo (ou torta) é "não sei": ativo.
+                  ativo=ativo if isinstance(ativo, str) else "ilegivel")
 
 
 import pathlib  # noqa: E402

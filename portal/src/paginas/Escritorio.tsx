@@ -36,6 +36,7 @@ import { useEffect, useState } from "react";
 import { Historico } from "../componentes/Historico";
 import { ProtoNoTopo } from "../componentes/ProtoNoTopo";
 import { Aviso, Botao, Campo, Cartao, Destaque, Mini } from "../componentes/ui";
+import { ModelosDoEscritorio } from "../componentes/Procuracao";
 import * as api from "../lib/envio";
 import { emQuePeEsta, haQuanto, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
 import {
@@ -870,6 +871,7 @@ export function Escritorio({
                   </Botao>
                 </div>
                 <PropostasDeInscricao entidade={x.entidade} token={token} />
+                <ModelosDoEscritorio entidade={x.entidade} token={token} />
               </div>
             );
           })}

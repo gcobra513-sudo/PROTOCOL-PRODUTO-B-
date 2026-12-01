@@ -462,7 +462,8 @@ export function MinhasAcoes({
           depende dela; depois o que já dá para fazer; depois o resto. A boa
           notícia ficava a mais da metade da tela, abaixo de uma lista do
           que o sindicato e o tribunal ainda vão fazer. */}
-      <ComQuemEsta casos={dados.encaminhamentos ?? []} />
+      <ComQuemEsta casos={dados.encaminhamentos ?? []}
+                   baixarProcuracao={(acao) => api.baixarMinhaProcuracao(token, acao)} />
       <Pendencias grupos={dados.pendencias} de="voce" />
       <Trilha
         trilha="executar"

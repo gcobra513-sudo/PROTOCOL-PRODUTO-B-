@@ -240,3 +240,21 @@ describe("continuar conectado: retomar a conta", () => {
     }
   });
 });
+
+describe("minhasAcoes — com quem está o caso", () => {
+  it("entrega os encaminhamentos que o servidor mandou, com a procuração", async () => {
+    // O cartão "Com quem está o seu caso" lê daqui. A lista era descartada
+    // nesta função, e o cartão nunca aparecia (achado em 01/12/2026).
+    const caso = {
+      acao: "ACAO-1", rotulo: "Ação de exemplo", escritorio: "Escritório de Exemplo (fictício)",
+      contato: "", situacao: "RECEBIDO", faltam: [], encaminhado_em: "2026-12-01T00:00:00+00:00",
+      procuracao: true,
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ encaminhamentos: [caso] }), { status: 200 })));
+    const { minhasAcoes } = await import("./envio");
+    const dados = await minhasAcoes("token");
+    expect(dados.encaminhamentos).toEqual([caso]);
+    vi.unstubAllGlobals();
+  });
+});

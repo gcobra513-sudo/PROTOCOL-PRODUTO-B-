@@ -76,6 +76,7 @@ from . import (
     entidades,
     escritorios,
     identidade,
+    procuracoes,
     ingestao,
     ocr,
     remetente,
@@ -2014,6 +2015,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "faltam": [escritorios.ROTULOS.get(f, f)
                            for f in caso.faltam],
                 "encaminhado_em": caso.encaminhado_em,
+                # HÁ MODELO DE PROCURAÇÃO LIBERADO para este caso? Só o
+                # sim ou não: o arquivo sai por `/api/minha-procuracao`.
+                "procuracao": procuracoes.vigente(
+                    pasta, caso.escritorio, caso.acao) is not None,
             })
         return saida
 
@@ -3508,6 +3513,251 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         except chamadas.Recusada as e:
             raise _problema(422, str(e)) from None
         return {"id": c.id, "ate": c.ate, "situacao": c.situacao}
+
+    # ------------------------------------------- o modelo de procuração
+    #
+    # O ESCRITÓRIO ENVIA, O SINDICATO LIBERA, O FILIADO BAIXA
+    # (`servidor/procuracoes.py`). O arquivo é do escritório; o produto não
+    # redige nada. É A TERCEIRA PORTA por onde um PDF sai do servidor, e a
+    # única em que o arquivo é de um terceiro e vai para o aparelho do
+    # filiado — por isso é conferido na entrada e sai como anexo.
+
+    _MOTIVO_DO_ATIVO = {
+        "script": "o arquivo tem script ou ação automática dentro",
+        "abrir": "o arquivo executa uma ação ao ser aberto",
+        "embutido": "o arquivo tem outro arquivo embutido",
+        "ilegivel": "não deu para conferir o que o arquivo tem dentro",
+    }
+
+    def _pdf_do_modelo(corpo: bytes, *, anexo: bool) -> Response:
+        return Response(
+            content=corpo, media_type="application/pdf",
+            headers={
+                "Content-Disposition":
+                    ('attachment' if anexo else 'inline')
+                    + '; filename="procuracao-modelo.pdf"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                # Arquivo de terceiro: se um navegador o abrir na página,
+                # que seja sem script e sem origem.
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            })
+
+    def _modelo_em_json(m) -> dict | None:
+        return {"sha": m.sha, "quando": m.quando} if m else None
+
+    def _acoes_do_escritorio(ent: entidades.Entidade, dele) -> list[dict]:
+        rotulos = _rotulos_das_acoes(ent)
+        return ([{"acao": "", "rotulo": "Todas as ações deste escritório"}]
+                + [{"acao": a, "rotulo": rotulos.get(a, a)}
+                   for a in dele.acoes])
+
+    @app.get("/api/entidade/{apelido}/escritorio/procuracao")
+    def ver_modelos_do_escritorio(apelido: str, pedido: Request) -> dict:
+        """Para o ESCRITÓRIO: os modelos DELE neste sindicato — o que espera
+        o sindicato e o que os filiados já baixam. Não vê os dos outros."""
+        ent, dele = _do_escritorio(apelido, pedido)
+        _auditar(ent, "ver_modelos_do_escritorio",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        por_acao = {l.acao: l for l in procuracoes.linhas(
+            ent.pasta(cfg.raiz), dele.id)}
+        return {"modelos": [{
+            **a,
+            "proposta": _modelo_em_json(
+                por_acao[a["acao"]].proposta if a["acao"] in por_acao else None),
+            "vigente": _modelo_em_json(
+                por_acao[a["acao"]].vigente if a["acao"] in por_acao else None),
+        } for a in _acoes_do_escritorio(ent, dele)]}
+
+    @app.post("/api/entidade/{apelido}/escritorio/procuracao")
+    async def enviar_modelo_de_procuracao(
+            apelido: str, pedido: Request, acao: str = Form(""),
+            arquivo: UploadFile = File(...)) -> dict:
+        # A sessão ANTES de ler o corpo: quem não é do escritório não faz o
+        # servidor carregar arquivo.
+        ent, _ = _do_escritorio(apelido, pedido)
+        _auditar(ent, "enviar_modelo_de_procuracao",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        corpo = await _ler_limitado(arquivo, procuracoes.TETO_EM_BYTES)
+        return await run_in_threadpool(
+            _guardar_modelo, apelido, pedido, acao, corpo)
+
+    def _guardar_modelo(apelido: str, pedido: Request, acao: str,
+                        corpo: bytes) -> dict:
+        ent, dele = _do_escritorio(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        pasta = ent.pasta(cfg.raiz)
+        if not corpo or not validacao.parece_pdf(corpo):
+            raise _problema(422, "envie o modelo em PDF")
+        aberto = pdf_isolado.abrir(corpo)
+        if not aberto.abre or aberto.sem_pypdf:
+            # SEM CONSEGUIR ABRIR NÃO HÁ COMO CONFERIR — e este arquivo vai
+            # para o filiado. Aqui a dúvida recusa.
+            raise _problema(422, "não conseguimos abrir o arquivo. Ele pode "
+                                 "estar corrompido ou protegido por senha.")
+        if aberto.ativo:
+            raise _problema(
+                422, "este PDF não pode ser usado como modelo: "
+                     + _MOTIVO_DO_ATIVO.get(aberto.ativo,
+                                            _MOTIVO_DO_ATIVO["ilegivel"])
+                     + ". Exporte de novo, só com o texto da procuração.")
+        try:
+            m = procuracoes.enviar(pasta, escritorio=dele.id,
+                                   acao=str(acao or ""), corpo=corpo)
+        except procuracoes.Recusada as e:
+            raise _problema(422, str(e)) from None
+        # O GESTOR É AVISADO, uma vez por dia por escritório: o modelo só
+        # chega ao filiado se ele souber que há o que liberar.
+        if procuracoes.enviados_no_dia(pasta, dele.id,
+                                       procuracoes._hoje()) == 1:
+            onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=parceiros"
+                    if cfg.portal else "o portal, em Escritórios parceiros")
+            for destino in sorted(set(
+                    rol.carregar_gestores(pasta).por_cpf.values())):
+                _despachar(lambda d=destino: correio.enviar_mensagem(
+                    d, f"{ent.nome}: modelo de procuração a liberar",
+                    f"O escritório {dele.nome} enviou um modelo de "
+                    f"procuração para os filiados encaminhados a ele.\n\n"
+                    f"Nenhum filiado vê o modelo enquanto o sindicato não "
+                    f"liberar. Para abrir e liberar ou não, abra {onde}."))
+        return {"acao": m.acao, "sha": m.sha, "situacao": m.situacao}
+
+    @app.post("/api/entidade/{apelido}/escritorio/procuracao/ver")
+    def abrir_modelo_pelo_escritorio(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> Response:
+        ent, dele = _do_escritorio(apelido, pedido)
+        pasta = ent.pasta(cfg.raiz)
+        _auditar(ent, "ver_modelo_pelo_escritorio",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        m = procuracoes.de(pasta, dele.id, str(corpo.get("acao") or ""),
+                           str(corpo.get("sha") or ""))
+        try:
+            if m is None:
+                raise procuracoes.Recusada("")
+            return _pdf_do_modelo(procuracoes.ler(pasta, m), anexo=False)
+        except procuracoes.Recusada:
+            raise _problema(404, "este modelo não está entre os deste "
+                                 "escritório") from None
+
+    @app.post("/api/entidade/{apelido}/escritorio/procuracao/retirar")
+    def retirar_modelo_pelo_escritorio(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> dict:
+        ent, dele = _do_escritorio(apelido, pedido)
+        _auditar(ent, "retirar_modelo_de_procuracao",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        return {"retirado": procuracoes.retirar(
+            ent.pasta(cfg.raiz), dele.id, str(corpo.get("acao") or ""))}
+
+    @app.get("/api/entidade/{apelido}/procuracoes")
+    def ver_modelos_de_procuracao(apelido: str, pedido: Request) -> dict:
+        """Para o SINDICATO: os modelos de cada escritório — o que espera
+        liberação e o que os filiados já baixam."""
+        ent = _gestor_de(apelido, pedido)
+        _auditar(ent, "ver_modelos_de_procuracao",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        pasta = ent.pasta(cfg.raiz)
+        rotulos = _rotulos_das_acoes(ent)
+        nomes = {e.id: e.nome for e in escritorios.cadastrados(pasta)}
+        return {"modelos": [{
+            "escritorio": l.escritorio, "nome": nomes.get(l.escritorio, ""),
+            "acao": l.acao,
+            "rotulo": (rotulos.get(l.acao, l.acao) if l.acao
+                       else "Todas as ações deste escritório"),
+            "proposta": _modelo_em_json(l.proposta),
+            "vigente": _modelo_em_json(l.vigente),
+        } for l in procuracoes.linhas(pasta)]}
+
+    @app.post("/api/entidade/{apelido}/procuracoes/ver")
+    def abrir_modelo_pelo_gestor(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> Response:
+        ent = _gestor_de(apelido, pedido)
+        pasta = ent.pasta(cfg.raiz)
+        _auditar(ent, "ver_modelo_de_procuracao",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
+        m = procuracoes.de(pasta, str(corpo.get("escritorio") or ""),
+                           str(corpo.get("acao") or ""),
+                           str(corpo.get("sha") or ""))
+        try:
+            if m is None:
+                raise procuracoes.Recusada("")
+            return _pdf_do_modelo(procuracoes.ler(pasta, m), anexo=False)
+        except procuracoes.Recusada:
+            raise _problema(404, "este modelo não está mais aqui. Atualize "
+                                 "a tela.") from None
+
+    @app.post("/api/entidade/{apelido}/procuracoes")
+    def decidir_modelo_de_procuracao(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> dict:
+        """SÓ O GESTOR LIBERA, e libera o arquivo que abriu: o pedido leva a
+        impressão digital, e se o escritório trocou o arquivo não vale."""
+        ent = _gestor_de(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        pasta = ent.pasta(cfg.raiz)
+        ato = str(corpo.get("ato") or "")
+        de_quem = str(corpo.get("escritorio") or "")
+        acao = str(corpo.get("acao") or "")
+        sha = str(corpo.get("sha") or "")
+        if ato not in ("liberar", "nao_liberar", "retirar"):
+            raise _problema(422, "pedido que não existe")
+        _auditar(ent, f"modelo_de_procuracao_{ato}"[:40], quem_hash=quem)
+        try:
+            if ato == "retirar":
+                return {"situacao": "retirada", "retirado":
+                        procuracoes.retirar(pasta, de_quem, acao)}
+            m = (procuracoes.liberar if ato == "liberar"
+                 else procuracoes.nao_liberar)(pasta, de_quem, acao, sha)
+        except procuracoes.Recusada as e:
+            raise _problema(422, str(e)) from None
+        dele = escritorios.por_id(pasta, de_quem)
+        for destino in sorted(set((dele.pessoas if dele else {}).values())):
+            _despachar(lambda d=destino: correio.enviar_mensagem(
+                d, f"{ent.nome}: modelo de procuração "
+                   + ("liberado" if ato == "liberar" else "não liberado"),
+                f"O {ent.nome} "
+                + ("liberou o modelo de procuração que o seu escritório "
+                   "enviou. Os filiados encaminhados a vocês já podem "
+                   "baixá-lo, assinar e enviar."
+                   if ato == "liberar" else
+                   "não liberou o modelo de procuração que o seu "
+                   "escritório enviou. Fale com o sindicato.")))
+        return {"situacao": m.situacao, "sha": m.sha}
+
+    @app.post("/api/minha-procuracao")
+    def baixar_minha_procuracao(
+            pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> Response:
+        """O modelo para o FILIADO assinar: o do escritório a quem ELE foi
+        encaminhado naquela ação, e só o que o sindicato liberou.
+
+        SEM CPF NO PEDIDO, como `/api/minhas-acoes`: o filiado é o da
+        sessão. 404 igual para "não tem caso", "não há modelo" e "não foi
+        liberado" — a diferença diria a quem pergunta quem está com quem.
+        """
+        sessao = _sessao_de(pedido)
+        ent = _entidade(sessao.entidade)
+        nao_ha = _problema(404, "não há modelo de procuração para este caso")
+        cpf = _cpf_da_sessao(ent, sessao)
+        acao = str(corpo.get("acao") or "")
+        if not cpf or not acao:
+            raise nao_ha
+        pasta = ent.pasta(cfg.raiz)
+        caso = next((c for c in escritorios.de_cpf(pasta, cpf)
+                     if c.acao == acao), None)
+        m = caso and procuracoes.vigente(pasta, caso.escritorio, caso.acao)
+        if not m:
+            raise nao_ha
+        _auditar(ent, "baixar_modelo_de_procuracao",
+                 quem_hash=sessao.cpf_hash, alvo_hash=sessao.cpf_hash)
+        try:
+            return _pdf_do_modelo(procuracoes.ler(pasta, m), anexo=True)
+        except procuracoes.Recusada:
+            log.error("MODELO DE PROCURAÇÃO não confere com o guardado "
+                      "ent=%s", ent.apelido)
+            raise nao_ha from None
 
     @app.get("/api/entidade/{apelido}/escritorios")
     def ver_escritorios(apelido: str, pedido: Request) -> dict:

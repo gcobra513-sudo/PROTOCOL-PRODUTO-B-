@@ -13,6 +13,7 @@
 import { useEffect, useState } from "react";
 
 import { Aviso, Botao, Campo, Cartao } from "../componentes/ui";
+import { ModelosParaLiberar } from "../componentes/Procuracao";
 import * as api from "../lib/envio";
 import { convitesDitos, emailsDaInscricao } from "../lib/painel";
 import { conferirCpf, formatarCpf } from "../lib/validacao";
@@ -91,6 +92,7 @@ export function Parceiros({ entidade, token }: { entidade: string; token: string
       {erro ? <Aviso tom="alerta">{erro}</Aviso> : null}
 
       <Inscricoes key={versao} entidade={entidade} token={token} />
+      <ModelosParaLiberar entidade={entidade} token={token} />
 
       {incluindo ? (
         <NovoEscritorio

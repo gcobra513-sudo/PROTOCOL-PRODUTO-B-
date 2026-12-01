@@ -147,6 +147,7 @@ export function MinhaArea({
           fazia por telefone, e a resposta cabe num cartão. */}
       <ComQuemEsta
         casos={acoes && acoes !== "erro" ? (acoes.encaminhamentos ?? []) : []}
+        baixarProcuracao={(acao) => api.baixarMinhaProcuracao(token, acao)}
       />
 
       {falta.length ? (
