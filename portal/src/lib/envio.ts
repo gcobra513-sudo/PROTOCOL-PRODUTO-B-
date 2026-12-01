@@ -694,6 +694,8 @@ export interface Encaminhamento {
   /** Os documentos que faltam, já em palavras. */
   faltam: string[];
   encaminhado_em: string;
+  /** Há modelo de procuração liberado pelo sindicato para este caso. */
+  procuracao?: boolean;
 }
 
 // ------------------------------------------------- o escritório contratado
@@ -1002,6 +1004,7 @@ export async function minhasAcoes(token: string): Promise<MinhasAcoes> {
     pendencias: corpo.pendencias ?? [],
     inscricoes: Array.isArray(corpo.inscricoes) ? corpo.inscricoes : [],
     avisos_de_inscricao: corpo.avisos_de_inscricao !== false,
+    encaminhamentos: Array.isArray(corpo.encaminhamentos) ? corpo.encaminhamentos : [],
     aviso: corpo.aviso ?? "",
   };
 }
@@ -1874,6 +1877,89 @@ export const manterPropostas = (apelido: string, token: string, corpo: Record<st
   comSessao<{ id: string; situacao: string }>(
     `${ent(apelido)}/escritorio/chamadas`, token, "não foi possível gravar", corpo,
   );
+
+// ------------------------------------------------ o modelo de procuração
+//
+// O escritório envia o modelo DELE, o sindicato libera, o filiado baixa para
+// assinar. `sha` é a impressão digital do arquivo: quem libera diz qual
+// arquivo abriu, e se o escritório trocou depois a liberação não vale.
+
+export interface ArquivoDoModelo {
+  sha: string;
+  quando: string;
+}
+
+export interface ModeloDeProcuracao {
+  /** "" é o modelo geral do escritório. */
+  acao: string;
+  rotulo: string;
+  proposta: ArquivoDoModelo | null;
+  vigente: ArquivoDoModelo | null;
+}
+
+export interface ModeloNaFila extends ModeloDeProcuracao {
+  escritorio: string;
+  nome: string;
+}
+
+async function pdfDaSessao(caminho: string, token: string, corpo: unknown, falha: string): Promise<Blob> {
+  const r = await fetch(`${BASE}${caminho}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(corpo),
+  });
+  if (!r.ok) {
+    const dados = await r.json().catch(() => ({}));
+    throw new ErroDoServidor(dados?.detail?.erro ?? falha, r.status);
+  }
+  return r.blob();
+}
+
+export const verModelosDoEscritorio = (apelido: string, token: string) =>
+  comSessao<{ modelos: ModeloDeProcuracao[] }>(
+    `${ent(apelido)}/escritorio/procuracao`, token, "não foi possível abrir os modelos",
+  );
+
+export async function enviarModeloDeProcuracao(
+  apelido: string, token: string, acao: string, arquivo: File,
+): Promise<{ sha: string; situacao: string }> {
+  const corpo = new FormData();
+  corpo.append("acao", acao);
+  corpo.append("arquivo", arquivo);
+  const r = await fetch(`${BASE}${ent(apelido)}/escritorio/procuracao`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: corpo,
+  });
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ErroDoServidor(dados?.detail?.erro ?? "não foi possível enviar o modelo", r.status);
+  return dados;
+}
+
+export const abrirModeloDoEscritorio = (apelido: string, token: string, acao: string, sha: string) =>
+  pdfDaSessao(`${ent(apelido)}/escritorio/procuracao/ver`, token, { acao, sha }, "não foi possível abrir o modelo");
+
+export const retirarModeloDoEscritorio = (apelido: string, token: string, acao: string) =>
+  comSessao<{ retirado: boolean }>(
+    `${ent(apelido)}/escritorio/procuracao/retirar`, token, "não foi possível retirar", { acao },
+  );
+
+export const verModelosDeProcuracao = (apelido: string, token: string) =>
+  comSessao<{ modelos: ModeloNaFila[] }>(
+    `${ent(apelido)}/procuracoes`, token, "não foi possível abrir os modelos",
+  );
+
+export const abrirModeloPeloGestor = (apelido: string, token: string, escritorio: string, acao: string, sha: string) =>
+  pdfDaSessao(`${ent(apelido)}/procuracoes/ver`, token, { escritorio, acao, sha }, "não foi possível abrir o modelo");
+
+export const decidirModeloDeProcuracao = (
+  apelido: string, token: string,
+  corpo: { ato: "liberar" | "nao_liberar" | "retirar"; escritorio: string; acao: string; sha?: string },
+) => comSessao<{ situacao: string }>(`${ent(apelido)}/procuracoes`, token, "não foi possível gravar", corpo);
+
+/** O modelo que o FILIADO baixa para assinar: o do escritório do caso dele. */
+export const baixarMinhaProcuracao = (token: string, acao: string) =>
+  pdfDaSessao("/api/minha-procuracao", token, { acao }, "não foi possível baixar o modelo");
 
 export interface VisaoDasInscricoes {
   chamadas: InscricaoAberta[];
