@@ -781,6 +781,32 @@ TESTES.append(teste_a_inscricao_tem_prazo_e_o_filiado_escolhe)
 TESTES.append(teste_o_escritorio_propoe_e_o_sindicato_libera)
 
 
+def teste_a_proposta_nao_se_repete_em_laco():
+    """Auditoria de 01/12/2026. Propor e desistir, em laço, pela mesma
+    sessão de escritório: cada volta mandava e-mail a todos os gestores e
+    engordava o arquivo, sem teto. A proposta desistida deixava de contar."""
+    secao("a proposta em laço")
+    from servidor import chamadas
+
+    pasta = pasta_nova()
+    def propor(hoje="2026-12-01", **mais):
+        return chamadas.propor(pasta, **{"referencia": "STJ-T1", "trilha": "ajuizar", "rotulo": "STJ, Tema 1",
+                                         "escritorio": "exemplo-a", "ate": "2026-12-20", "quem": "adv", "hoje": hoje, **mais})
+    for _ in range(chamadas.PROPOSTAS_POR_DIA):
+        chamadas.nao_liberar(pasta, propor().id)
+    checa(_recusa_de(chamadas.Recusada, propor), "PROPÔS DE NOVO NO MESMO DIA, depois do teto")
+    checa(chamadas.propostas_no_dia(pasta, "exemplo-a", "STJ-T1", "2026-12-01") == chamadas.PROPOSTAS_POR_DIA,
+          "a conta das propostas do dia")
+    # Outra tese, outro escritório e o dia seguinte não são atingidos.
+    checa(propor(referencia="STJ-T2", rotulo="STJ, Tema 2").situacao == "proposta", "outra tese foi barrada")
+    checa(propor(escritorio="exemplo-b").situacao == "proposta", "outro escritório foi barrado")
+    checa(propor(hoje="2026-12-02").situacao == "proposta", "no dia seguinte continuou barrado")
+    print("  ok     no máximo duas propostas por dia, por escritório e tese")
+
+
+TESTES.append(teste_a_proposta_nao_se_repete_em_laco)
+
+
 def main() -> int:
     print("=" * 70)
     print("ESCRITÓRIOS — o encaminhamento do filiado, e o retorno")

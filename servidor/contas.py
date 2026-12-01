@@ -411,6 +411,19 @@ class Contas:
             raise Recusa("E-mail inválido.")
         conferir_senha(senha, cpf=cpf, email=email)
         codigo = self._codigo()
+        # A ORIGEM É CONTADA PRIMEIRO, numa transação curta só dela — antes
+        # do `scrypt`. Recusar a conta verificada antes de contar fazia dela
+        # a única resposta que não gastava a cota; e embaralhar antes de
+        # contar fazia quem já estourou o teto continuar custando 32 MiB e
+        # um décimo de segundo por pedido recusado (auditoria de 01/12/2026).
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            try:
+                self._contar_origem(cx, origem)
+            except Excesso:
+                cx.execute("ROLLBACK")
+                raise
+            cx.execute("COMMIT")
         # FORA DA TRANSAÇÃO: o `scrypt` leva ~0,1 s, e segurá-lo com a trava
         # de escrita deixava dez pedidos anônimos por segundo pararem todas
         # as contas. E ANTES de saber se há conta verificada: o pedido custa
@@ -418,14 +431,6 @@ class Contas:
         embaralhada = _embaralhar(senha)
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
-            try:
-                # A ORIGEM É CONTADA PRIMEIRO. Recusar a conta verificada
-                # antes de contar fazia dela a única resposta que não
-                # gastava a cota — uma consulta de "quem tem conta", sem fim.
-                self._contar_origem(cx, origem)
-            except Excesso:
-                cx.execute("ROLLBACK")
-                raise
             ja = cx.execute("SELECT verificada FROM contas WHERE entidade = ? "
                             "AND cpf_hash = ?", (entidade, chave)).fetchone()
             if ja and ja[0]:

@@ -615,6 +615,33 @@ def so_o_pedido_e_esquecido_nunca_a_conta(c, raiz):
           "esquecer o pedido levou a conta junto")
 
 
+@teste
+def o_teto_por_origem_vem_antes_do_embaralhamento(c, _raiz):
+    """Auditoria de 01/12/2026. `pedir` embaralhava a senha (scrypt: 32 MiB
+    e um décimo de segundo) e só depois conferia o teto por origem: quem já
+    tinha estourado o teto continuava fazendo o servidor pagar um scrypt
+    inteiro a cada pedido recusado."""
+    feitos = []
+    original = contas._embaralhar
+    contas._embaralhar = lambda senha, sal=None: (feitos.append(1), original(senha, sal))[1]
+    try:
+        for n in range(contas.PEDIDOS_POR_ORIGEM_HORA):
+            c.pedir(ENT, (A, B)[n % 2], f"p{n}@exemplo.invalid", "frase longa de teste", origem="203.0.113.9")
+        antes = len(feitos)
+        for n in range(5):
+            try:
+                c.pedir(ENT, A, "x@exemplo.invalid", "frase longa de teste", origem="203.0.113.9")
+                checa(False, "passou do teto por origem")
+            except contas.Excesso:
+                pass
+        checa(len(feitos) == antes, f"PEDIDO RECUSADO PELO TETO PAGOU O SCRYPT: {len(feitos) - antes} vez(es)")
+        # Outra origem continua sendo atendida — e paga o embaralhamento dela.
+        c.pedir(ENT, A, "y@exemplo.invalid", "frase longa de teste", origem="198.51.100.4")
+        checa(len(feitos) == antes + 1, "o pedido legítimo deixou de embaralhar a senha")
+    finally:
+        contas._embaralhar = original
+
+
 def main() -> int:
     print("=" * 70)
     print("CONTAS — o filiado cria a própria, com e-mail e senha")

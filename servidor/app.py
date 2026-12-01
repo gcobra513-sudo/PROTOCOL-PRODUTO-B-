@@ -3439,6 +3439,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     rol.carregar_gestores(pasta).por_cpf.values()))
                 onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=parceiros"
                         if cfg.portal else "o portal, em Escritórios parceiros")
+                # UM AVISO POR DIA, por escritório e tese: a segunda proposta
+                # do mesmo dia aparece na tela do gestor sem novo e-mail.
+                if chamadas.propostas_no_dia(pasta, dele.id, c.referencia,
+                                             chamadas._hoje()) > 1:
+                    destinos = []
                 for destino in destinos:
                     _despachar(lambda d=destino: correio.enviar_mensagem(
                         d, f"{ent.nome}: proposta de inscrição a liberar",

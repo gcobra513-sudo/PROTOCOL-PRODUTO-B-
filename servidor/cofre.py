@@ -38,6 +38,7 @@ que não aparece, o que aparece.
 from __future__ import annotations
 
 import datetime as dt
+import contextlib
 import os
 import pathlib
 import re
@@ -664,7 +665,8 @@ def copia(raiz: pathlib.Path, amb=None):
     return _clientes_da_copia[ajuste]
 
 
-def espelhar(origem, destino, ent: Entidade) -> dict[str, int]:
+def espelhar(origem, destino, ent: Entidade, *,
+             pasta: pathlib.Path | None = None) -> dict[str, int]:
     """Leva para a cópia o que ela ainda não tem DESTE sindicato.
 
     NUNCA APAGA NA CÓPIA. Se o principal for esvaziado por engano, por um
@@ -684,11 +686,42 @@ def espelhar(origem, destino, ent: Entidade) -> dict[str, int]:
         if la.get(chave) == tamanho:
             ja += 1
             continue
-        corpo = origem._s3.get_object(
-            Bucket=origem._balde, Key=chave)["Body"].read()
-        destino._gravar(chave, corpo)
+        # CADA DOCUMENTO É COPIADO COM A TRAVA DO APAGAMENTO SEGURADA, e
+        # lido DENTRO dela. Sem isso, um apagamento que caísse entre a
+        # leitura e a gravação tirava o documento dos dois lugares e a
+        # cópia o regravava em seguida — para sempre, porque ela nunca
+        # apaga (auditoria de 01/12/2026). A trava é por documento, não
+        # pela rodada: o apagamento não espera a cópia inteira.
+        with _trava_do_apagamento(pasta):
+            try:
+                corpo = origem._s3.get_object(
+                    Bucket=origem._balde, Key=chave)["Body"].read()
+            except Exception as e:  # noqa: BLE001
+                # SUMIU DO PRINCIPAL depois da lista: foi apagado. Pula.
+                if _nao_existe(e):
+                    continue
+                raise
+            destino._gravar(chave, corpo)
         copiados += 1
     return {"copiados": copiados, "ja_estavam": ja}
+
+
+@contextlib.contextmanager
+def _trava_do_apagamento(pasta):
+    """A trava do apagamento desta entidade — ou nada, para quem chama sem
+    pasta (não há apagamento concorrente a temer num teste de cofre)."""
+    if pasta is None:
+        yield
+        return
+    from . import deposito
+
+    with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        yield
+
+
+def _nao_existe(erro: Exception) -> bool:
+    codigo = getattr(erro, "response", {}).get("Error", {}).get("Code", "")
+    return codigo in ("NoSuchKey", "404", "NotFound")
 
 
 _clientes: dict = {}
