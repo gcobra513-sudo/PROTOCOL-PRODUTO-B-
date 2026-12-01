@@ -528,8 +528,10 @@ async function faseConferencia(navegador, gritos, resultado) {
 
     // ABRIR. O arquivo vem por `fetch` com Authorization — CORS, sessão e
     // tipo do conteúdo, de uma vez.
-    await desdobrar("Sentença, se você tiver");
-    const sentenca = cartao("Sentença, se você tiver");
+    // O RÓTULO NA FILA DO GESTOR É "Sentença" — "se você tiver" é a pergunta
+    // feita ao filiado, e saiu daqui em 01/12/2026.
+    await desdobrar("Sentença");
+    const sentenca = cartao("Sentença");
     const [resposta] = await Promise.all([
       g.waitForResponse((r) => r.url().includes("/arquivo"), { timeout: 20000 }),
       sentenca.getByRole("button", { name: "Abrir o documento" }).click(),
@@ -546,12 +548,12 @@ async function faseConferencia(navegador, gritos, resultado) {
 
     await sentenca.getByRole("radio", { name: /^Procedente$/ }).check();
     await sentenca.getByRole("button", { name: "Registrar o que li" }).click();
-    await g.getByText("Sentença, se você tiver").waitFor({ state: "detached", timeout: 20000 });
+    await g.getByText("Sentença", { exact: true }).waitFor({ state: "detached", timeout: 20000 });
     resultado.conferencia.registradas += 1;
     marco("leitura da sentença registrada: procedente");
 
-    await desdobrar("Comprovantes de contribuição ao sindicato");
-    const foto = cartao("Comprovantes de contribuição ao sindicato");
+    await desdobrar("Comprovante de contribuição");
+    const foto = cartao("Comprovante de contribuição");
     await foto.getByLabel("O comprovante cobre de").fill("2022-01");
     await foto.getByLabel("até").fill("2022-12");
     await foto.getByRole("button", { name: "Registrar o que li" }).click();
