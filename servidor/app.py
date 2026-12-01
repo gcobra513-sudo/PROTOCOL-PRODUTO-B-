@@ -1209,7 +1209,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(401, contas_.CODIGO_NAO_VALE)
         try:
             conta = contas.confirmar(ent.apelido, cpf,
-                                     str(corpo.get("codigo", "")).strip())
+                                     str(corpo.get("codigo", "")).strip(),
+                                     origem=_origem(pedido, cfg))
         except contas_.Excesso as e:
             raise _problema(429, str(e)) from None
         except contas_.Recusa as e:
@@ -1596,7 +1597,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         try:
             contas.trocar_senha(ent.apelido, cpf,
                                 str(corpo.get("codigo", "")).strip(),
-                                str(corpo.get("senha", "")))
+                                str(corpo.get("senha", "")),
+                                origem=_origem(pedido, cfg))
         except contas_.SenhaFraca as e:
             raise _problema(400, str(e)) from None
         except contas_.Excesso as e:

@@ -562,10 +562,85 @@ def o_esqueci_nao_e_maquina_de_mandar_email(c, raiz):
     """A4. Sem teto por CPF, "esqueci a senha" mandava e-mail para a caixa
     da pessoa quantas vezes um terceiro quisesse."""
     criar(c)
-    enviados = sum(1 for i in range(contas.TROCAS_POR_CPF_HORA + 3)
-                   if c.pedir_troca_de_senha(ENT, A, origem=f"o{i}") is not None)
-    checa(enviados == contas.TROCAS_POR_CPF_HORA,
-          f"saíram {enviados} códigos de troca; o teto é {contas.TROCAS_POR_CPF_HORA}")
+    daqui = sum(1 for _ in range(contas.TROCAS_POR_CPF_HORA + 3)
+                if c.pedir_troca_de_senha(ENT, A, origem="um-so") is not None)
+    checa(daqui == contas.TROCAS_POR_CPF_HORA,
+          f"saíram {daqui} códigos de troca de um endereço só; o teto é "
+          f"{contas.TROCAS_POR_CPF_HORA}")
+    # Trocando de endereço a cada pedido, o teto é o de todos.
+    for i in range(contas.TROCAS_POR_CPF_HORA_DE_TODOS + 3):
+        if c.pedir_troca_de_senha(ENT, A, origem=f"o{i}") is not None:
+            daqui += 1
+    checa(daqui == contas.TROCAS_POR_CPF_HORA_DE_TODOS,
+          f"saíram {daqui} códigos de troca; o teto de todos é "
+          f"{contas.TROCAS_POR_CPF_HORA_DE_TODOS}")
+
+
+@teste
+def o_esqueci_de_um_terceiro_nao_cala_o_do_dono(c, raiz):
+    """AUDITORIA DE 01/12/2026. O teto de trocas era por CPF, de qualquer
+    endereço: três pedidos de um terceiro e o dono ficava uma hora sem
+    conseguir o código para trocar a própria senha — em silêncio."""
+    criar(c)
+    for _ in range(contas.TROCAS_POR_CPF_HORA + 2):
+        c.pedir_troca_de_senha(ENT, A, origem="terceiro")
+    checa(c.pedir_troca_de_senha(ENT, A, origem="dono") is not None,
+          "os pedidos de um terceiro calaram o esqueci-a-senha do dono")
+
+
+@teste
+def as_erradas_de_um_terceiro_nao_trancam_o_codigo_do_dono(c, raiz):
+    """AUDITORIA DE 01/12/2026. As erradas somavam por CPF e matavam o
+    pedido na quinta, de qualquer endereço. Quem soubesse o CPF errava
+    cinco vezes e o código que o dono acabou de receber não valia mais;
+    quinze, e nenhum valia por uma hora."""
+    codigo = c.pedir(ENT, A, "ana@exemplo.invalid", BOA, origem="dono")
+    errado = "000000" if codigo != "000000" else "111111"
+    for _ in range(contas.TENTATIVAS_DO_CODIGO + 2):
+        recusa(contas.Recusa,
+               lambda: c.confirmar(ENT, A, errado, origem="terceiro"), "")
+    try:
+        c.confirmar(ENT, A, codigo, origem="dono")
+    except contas.Recusa as e:
+        checa(False, f"cinco erradas de um terceiro mataram o código: {e}")
+    # Quinze na hora, de um endereço: param AQUELE endereço.
+    _, troca = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    errado = "000000" if troca != "000000" else "111111"
+    # (cinco por pedido; o terceiro pede outro e segue errando)
+    for _ in range(3):
+        for _ in range(contas.TENTATIVAS_DO_CODIGO):
+            recusa(contas.Recusa, lambda: c.trocar_senha(
+                ENT, A, errado, "senha do atacante 1", origem="terceiro"), "")
+        _, troca = c.pedir_troca_de_senha(ENT, A, origem="terceiro")
+        errado = "000000" if troca != "000000" else "111111"
+    try:
+        c.trocar_senha(ENT, A, troca, "frase nova do dono", origem="dono")
+    except contas.Recusa as e:
+        checa(False, f"as erradas de um terceiro trancaram o dono: {e}")
+    # E quem errou não entra nem com o código certo.
+    _, outra = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    recusa(contas.Recusa, lambda: c.trocar_senha(
+        ENT, A, outra, "senha do atacante 2", origem="terceiro"),
+        "quem errou quinze vezes trocou a senha em seguida")
+
+
+@teste
+def muitos_enderecos_chutando_matam_o_codigo(c, raiz):
+    """O outro lado: cinco por endereço não pode virar chute sem fim para
+    quem tem muitos endereços. O pedido morre pelo teto de todos."""
+    criar(c)
+    _, troca = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    errado = "000000" if troca != "000000" else "111111"
+    aceitas = 0
+    for i in range(contas.TENTATIVAS_DO_CODIGO_DE_TODOS + 10):
+        try:
+            c.trocar_senha(ENT, A, errado, "senha do atacante 3",
+                           origem=f"bot{i}")
+        except contas.Recusa:
+            aceitas += 1
+    recusa(contas.Recusa, lambda: c.trocar_senha(
+        ENT, A, troca, "frase nova do dono", origem="dono"),
+        "o código sobreviveu a chutes de muitos endereços")
 
 
 @teste

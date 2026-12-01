@@ -55,8 +55,19 @@ from .config import (
 from .validacao import so_digitos
 
 ARQUIVO = "acesso.sqlite3"
-#: Códigos ERRADOS por CPF por hora, somando todos os códigos emitidos.
+#: Códigos ERRADOS por CPF por hora, somando todos os códigos emitidos — DE
+#: UM MESMO ENDEREÇO. Somar os de todos fazia da tranca uma arma: quem
+#: soubesse o CPF de um gestor errava quinze vezes e ele ficava uma hora de
+#: fora, com o código certo na mão (auditoria de 01/12/2026).
 ERRADAS_POR_CPF_HORA = 15
+#: E o teto de TODOS os endereços juntos, para quem troca de endereço a cada
+#: chute. É o que sobra de tranca alheia: custa quatro endereços, não um.
+#: Sem ele, mil endereços com quinze chutes cada varrem 1,5% dos códigos por
+#: hora. Sessenta é 0,006%. Botão, não medição.
+ERRADAS_POR_CPF_HORA_DE_TODOS = 60
+#: Erradas que UM código aguenta somando todos os endereços (cada endereço
+#: tem as suas `TENTATIVAS_DO_CODIGO`). Vinte chutes num milhão.
+TENTATIVAS_DO_CODIGO_DE_TODOS = 20
 HORAS_DA_SESSAO = 4
 #: Por quantos dias SEM USO o aparelho em que o filiado marcou "continuar
 #: conectado" ainda entra sozinho. Cada visita renova. Botão, não medição:
@@ -256,7 +267,9 @@ class Portao:
                     ("sessoes", "por_conta", "INTEGER NOT NULL DEFAULT 0"),
                     ("sessoes", "conta_serie", "TEXT NOT NULL DEFAULT ''"),
                     ("sessoes", "destino_hash", "TEXT NOT NULL DEFAULT ''"),
-                    ("codigos", "destino_hash", "TEXT NOT NULL DEFAULT ''")):
+                    ("codigos", "destino_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("erradas", "origem_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("erradas", "codigo_id", "INTEGER NOT NULL DEFAULT 0")):
                 tem = {l[1] for l in cx.execute(f"PRAGMA table_info({tabela})")}
                 if coluna not in tem:
                     cx.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
@@ -350,7 +363,19 @@ class Portao:
                     "AND cpf_hash = ? AND usado_em IS NULL AND expira_em >= ?",
                     (entidade, cpf_hash, _iso(agora)),
                 )
-                if vivos:
+                # QUEM GASTOU AS SUAS TENTATIVAS NO CÓDIGO VIVO PEDE OUTRO.
+                # O código não morre mais na quinta errada de um endereço
+                # (morreria para o dono também), então sem esta passagem
+                # quem errou de verdade esperaria o código vencer.
+                gastou = self._contar(
+                    cx,
+                    "SELECT COUNT(*) FROM erradas e JOIN codigos c "
+                    "ON c.id = e.codigo_id WHERE c.entidade = ? AND "
+                    "c.cpf_hash = ? AND c.usado_em IS NULL AND "
+                    "c.expira_em >= ? AND e.origem_hash = ?",
+                    (entidade, cpf_hash, _iso(agora), origem_hash),
+                ) >= TENTATIVAS_DO_CODIGO
+                if vivos and not gastou:
                     raise ExcessoDeTentativas(
                         "já enviamos um código para o e-mail que o cadastro "
                         "tem, e ele ainda vale; confira a sua caixa de "
@@ -438,17 +463,26 @@ class Portao:
                 cx.execute(
                     "INSERT INTO conferencias (origem_hash, criado_em) "
                     "VALUES (?, ?)", (origem_hash, _iso(agora)))
-            # AS ERRADAS SOMAM POR CPF, entre códigos. Queimar um código na
-            # quinta errada não zera a conta de quem está chutando: quinze
-            # erradas numa hora, e ninguém confere código para aquele CPF
-            # até a hora passar — nem com o código certo.
-            ja_erradas = self._contar(
+            # AS ERRADAS SOMAM POR CPF, entre códigos. Queimar um código não
+            # zera a conta de quem está chutando. Mas a conta é DE QUEM
+            # ERROU: quinze de um endereço param aquele endereço — nem com
+            # o código certo — e só o teto de todos para todo mundo.
+            de_quem = self.marcar(origem) if origem is not None else ""
+            hora = _iso(agora - dt.timedelta(hours=1))
+            daqui = self._contar(
+                cx,
+                "SELECT COUNT(*) FROM erradas WHERE entidade = ? AND "
+                "cpf_hash = ? AND origem_hash = ? AND criado_em >= ?",
+                (entidade, cpf_hash, de_quem, hora),
+            )
+            de_todos = self._contar(
                 cx,
                 "SELECT COUNT(*) FROM erradas WHERE entidade = ? AND "
                 "cpf_hash = ? AND criado_em >= ?",
-                (entidade, cpf_hash, _iso(agora - dt.timedelta(hours=1))),
+                (entidade, cpf_hash, hora),
             )
-            if ja_erradas >= ERRADAS_POR_CPF_HORA:
+            if (daqui >= ERRADAS_POR_CPF_HORA
+                    or de_todos >= ERRADAS_POR_CPF_HORA_DE_TODOS):
                 cx.execute("COMMIT")
                 raise ExcessoDeTentativas(
                     "código errado vezes demais para este CPF; tente de "
@@ -465,30 +499,32 @@ class Portao:
                 raise CodigoInvalido("código inválido ou expirado")
 
             ident, esperado, tentativas, destino_hash = linha
+            # CINCO POR ENDEREÇO, neste código. Decidido ANTES de comparar:
+            # quem gastou as suas não ganha a sexta nem acertando. O código
+            # continua vivo para os outros — a quinta errada de um terceiro
+            # não pode matar o código que o dono acabou de receber.
+            neste = self._contar(
+                cx,
+                "SELECT COUNT(*) FROM erradas WHERE codigo_id = ? AND "
+                "origem_hash = ?", (ident, de_quem))
+            if neste >= TENTATIVAS_DO_CODIGO:
+                cx.execute("COMMIT")
+                raise ExcessoDeTentativas(
+                    "código errado vezes demais; peça um novo")
             if not hmac.compare_digest(esperado, self.marcar(codigo)):
                 cx.execute(
-                    "INSERT INTO erradas (entidade, cpf_hash, criado_em) "
-                    "VALUES (?, ?, ?)", (entidade, cpf_hash, _iso(agora)))
-            if tentativas + 1 >= TENTATIVAS_DO_CODIGO and not hmac.compare_digest(
-                esperado, self.marcar(codigo)
-            ):
-                # Queima o código na última tentativa errada.
+                    "INSERT INTO erradas (entidade, cpf_hash, criado_em, "
+                    "origem_hash, codigo_id) VALUES (?, ?, ?, ?, ?)",
+                    (entidade, cpf_hash, _iso(agora), de_quem, ident))
+                morreu = tentativas + 1 >= TENTATIVAS_DO_CODIGO_DE_TODOS
                 cx.execute(
                     "UPDATE codigos SET tentativas = ?, usado_em = ? "
                     "WHERE id = ?",
-                    (tentativas + 1, _iso(agora), ident),
-                )
+                    (tentativas + 1, _iso(agora) if morreu else None, ident))
                 cx.execute("COMMIT")
-                raise ExcessoDeTentativas(
-                    "código errado vezes demais; peça um novo"
-                )
-
-            if not hmac.compare_digest(esperado, self.marcar(codigo)):
-                cx.execute(
-                    "UPDATE codigos SET tentativas = ? WHERE id = ?",
-                    (tentativas + 1, ident),
-                )
-                cx.execute("COMMIT")
+                if morreu or neste + 1 >= TENTATIVAS_DO_CODIGO:
+                    raise ExcessoDeTentativas(
+                        "código errado vezes demais; peça um novo")
                 raise CodigoInvalido("código inválido ou expirado")
 
             token = secrets.token_urlsafe(32)
