@@ -20,7 +20,8 @@ import pathlib
 
 from nucleo import entendimentos, teses
 
-from . import banco, deposito, escritorios, fichas, rol, substituidos, tribunais
+from . import (banco, conferidas, deposito, escritorios, fichas, rol,
+               substituidos, tribunais)
 
 AVISADAS = "teses_avisadas.json"
 
@@ -35,7 +36,7 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
     `base` é `(registros, lidos)` de quem JÁ buscou a base inteira e não
     quer que ela seja buscada de novo.
     """
-    catalogo = entendimentos.do_ambiente(tuple(ent.categorias), ambiente)
+    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
     pasta = ent.pasta(raiz)
     if base is not None:
         registros, lidos = base
@@ -180,7 +181,7 @@ def pessoas_da_tese(ent, raiz: pathlib.Path, tese_id: str, *,
     """Quem esta tese alcança na base deste sindicato: `[{cpf, nome, como}]`.
     `None` se a tese não é do catálogo dele. Quem chama decide QUEM pode ver
     QUAIS nomes — aqui sai a lista inteira."""
-    catalogo = entendimentos.do_ambiente(tuple(ent.categorias), ambiente)
+    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
     if tese_id not in {t.id for t in teses.do_catalogo(catalogo)}:
         return None
     pasta = ent.pasta(raiz)

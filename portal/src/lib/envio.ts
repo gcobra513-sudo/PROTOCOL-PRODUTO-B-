@@ -781,6 +781,15 @@ export interface Tese {
   tese: string;
   fonte: string;
   conferida: boolean;
+  /** Quem conferiu, pelo portal (o nome do escritório) — vazio se ninguém,
+   *  ou se a marca veio do próprio catálogo. */
+  conferida_por?: string;
+  conferida_em?: string;
+  /** Quem está olhando pode marcar como conferida / desfazer. */
+  pode_conferir?: boolean;
+  pode_desfazer?: boolean;
+  /** Por que não dá para conferir, nas palavras do servidor. */
+  por_que_nao?: string;
   poderiam: number;
   dependem: number;
   fora: number;
@@ -1960,6 +1969,13 @@ export const decidirModeloDeProcuracao = (
 /** O modelo que o FILIADO baixa para assinar: o do escritório do caso dele. */
 export const baixarMinhaProcuracao = (token: string, acao: string) =>
   pdfDaSessao("/api/minha-procuracao", token, { acao }, "não foi possível baixar o modelo");
+
+/** O advogado do escritório marca a tese como conferida (ou desfaz); o
+ *  sindicato só desfaz. É o que faz o filiado alcançado ler "você pode". */
+export const conferirTese = (apelido: string, token: string, id: string, ato: "conferir" | "desfazer") =>
+  comSessao<{ id: string; conferida: boolean }>(
+    `${ent(apelido)}/teses/conferir`, token, "não foi possível gravar", { id, ato },
+  );
 
 export interface VisaoDasInscricoes {
   chamadas: InscricaoAberta[];

@@ -54,7 +54,12 @@ export function alcanceEmPalavras(
 
 export interface TeseJunta extends Tese {
   /** Como a soma se divide: um item por sindicato que tem esta tese. */
-  porSindicato: { entidade: string; nome: string; poderiam: number; dependem: number; fora: number }[];
+  porSindicato: {
+    entidade: string; nome: string; poderiam: number; dependem: number; fora: number;
+    /** A conferência é de CADA sindicato: conferir num não confere no outro. */
+    conferida: boolean; conferida_por: string; conferida_em: string;
+    pode_conferir: boolean; pode_desfazer: boolean; por_que_nao: string;
+  }[];
 }
 
 /** As teses de todos os sindicatos do escritório, UMA LINHA POR TESE.
@@ -79,7 +84,14 @@ export function tesesJuntas(
       atual.porSindicato.push({
         entidade: s.entidade, nome: s.nome,
         poderiam: t.poderiam, dependem: t.dependem, fora: t.fora,
+        conferida: t.conferida, conferida_por: t.conferida_por ?? "",
+        conferida_em: t.conferida_em ?? "",
+        pode_conferir: t.pode_conferir === true, pode_desfazer: t.pode_desfazer === true,
+        por_que_nao: t.por_que_nao ?? "",
       });
+      // NA LINHA DE CIMA, "conferida" só se for em TODOS os sindicatos: com
+      // um faltando, dizer "Conferida" esconderia justamente o que falta.
+      atual.conferida = atual.porSindicato.every((x) => x.conferida);
       juntas.set(t.id, atual);
     }
   }

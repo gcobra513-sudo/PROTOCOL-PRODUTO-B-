@@ -97,6 +97,12 @@ def main() -> int:
         if args.catalogos
         else entendimentos.do_ambiente(tuple(ent.categorias))
     )
+    # COM O QUE OS ESCRITÓRIOS DESTE SINDICATO CONFERIRAM, como o servidor
+    # carrega (`conferidas.do_sindicato`): o veredicto guardado e o painel
+    # têm de sair do mesmo catálogo.
+    from servidor import conferidas
+
+    catalogo = conferidas.aplicar(catalogo, ent.pasta(raiz))
     if not catalogo.assinatura:
         # Entidade sem categoria contratada não tem o que avaliar, e isto é
         # estado legítimo — não há ação nem entendimento dela aqui dentro.

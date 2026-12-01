@@ -57,13 +57,24 @@ export function Novidades({ novidades }: { novidades: NovidadeNosTribunais[] }) 
   );
 }
 
-export function Teses({ teses, de }: { teses: Tese[]; de?: string }) {
+export function Teses({
+  teses,
+  de,
+  desfazer,
+}: {
+  teses: Tese[];
+  de?: string;
+  /** O SINDICATO pode desfazer a conferência que um escritório fez: quem
+   *  fala com o filiado é ele. Conferir, não — isso é do advogado. */
+  desfazer?: (id: string) => Promise<void>;
+}) {
   const [aberta, setAberta] = useState("");
+  const [indo, setIndo] = useState("");
   if (!teses.length) return null;
   return (
     <Cartao
       titulo={de ? `Teses acompanhadas — ${de}` : "Teses acompanhadas"}
-      explicacao="Os temas e as ações coletivas da carreira deste sindicato. O alcance é simulação até um advogado conferir a tese."
+      explicacao="Os temas e as ações coletivas da carreira deste sindicato. Quem confere cada tese é o advogado do escritório parceiro; até lá o alcance é simulação e o filiado não vê permissão."
     >
       <div className="space-y-2">
         {teses.map((t) => (
@@ -134,6 +145,26 @@ export function Teses({ teses, de }: { teses: Tese[]; de?: string }) {
                     </div>
                   ))}
                 </div>
+                {t.conferida_por ? (
+                  <p>
+                    Conferida por <strong className="text-tinta">{t.conferida_por}</strong>
+                    {t.conferida_em ? ` em ${dia(t.conferida_em)}` : ""}. Os filiados alcançados já veem o que
+                    podem fazer.{" "}
+                    {desfazer && t.pode_desfazer ? (
+                      <button
+                        type="button"
+                        disabled={indo === t.id}
+                        onClick={() => {
+                          setIndo(t.id);
+                          void desfazer(t.id).finally(() => setIndo(""));
+                        }}
+                        className="font-medium text-acento underline"
+                      >
+                        Desfazer a conferência
+                      </button>
+                    ) : null}
+                  </p>
+                ) : null}
                 {t.fonte ? (
                   <p className="text-sm text-tinta/60">
                     Fonte:{" "}

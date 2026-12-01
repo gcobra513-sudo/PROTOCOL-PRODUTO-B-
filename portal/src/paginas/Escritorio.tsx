@@ -326,13 +326,34 @@ function LinhaDaTese({
   token,
   aberta,
   onAlternar,
+  onMudou,
 }: {
   tese: TeseJunta;
   token: string;
   aberta: boolean;
   onAlternar: () => void;
+  onMudou: () => void;
 }) {
   const [vendo, setVendo] = useState("");
+  // CONFERIR PEDE CONFIRMAÇÃO, dizendo O QUE acontece: é o clique que muda
+  // o que o filiado lê na tela dele.
+  const [confirmando, setConfirmando] = useState("");
+  const [indo, setIndo] = useState("");
+  const [erro, setErro] = useState("");
+
+  async function conferir(entidade: string, ato: "conferir" | "desfazer") {
+    setErro("");
+    setIndo(entidade);
+    try {
+      await api.conferirTese(entidade, token, tese.id, ato);
+      setConfirmando("");
+      onMudou();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível gravar");
+    } finally {
+      setIndo("");
+    }
+  }
   const pe = emQuePeEsta(tese, new Date());
   const pendente = tese.tipo === "tema" && tese.situacao === "afetado";
   return (
@@ -411,7 +432,7 @@ function LinhaDaTese({
                   ) : (
                     <>
                       <strong className="text-tinta">{x.poderiam}</strong>{" "}
-                      {tese.conferida ? "podem" : "poderiam"} ·{" "}
+                      {x.conferida ? "podem" : "poderiam"} ·{" "}
                       <strong className="text-tinta">{x.dependem}</strong> dependem
                     </>
                   )}
@@ -428,6 +449,47 @@ function LinhaDaTese({
               {vendo === x.entidade ? (
                 <PessoasDaTese entidade={x.entidade} token={token} tese={tese.id} />
               ) : null}
+              {/* A CONFERÊNCIA, por sindicato. */}
+              <div className="mt-2 border-t border-borda pt-2 text-[14px] text-tinta/80">
+                {x.conferida ? (
+                  <p>
+                    <strong className="text-tinta">Conferida</strong>
+                    {x.conferida_por ? ` por ${x.conferida_por}` : ""}
+                    {x.conferida_em ? ` em ${x.conferida_em.slice(8, 10)}/${x.conferida_em.slice(5, 7)}/${x.conferida_em.slice(0, 4)}` : ""}
+                    . Os filiados alcançados já veem o que podem fazer.{" "}
+                    {x.pode_desfazer ? (
+                      <button type="button" disabled={indo === x.entidade}
+                              onClick={() => void conferir(x.entidade, "desfazer")}
+                              className="font-medium text-acento underline">
+                        Desfazer
+                      </button>
+                    ) : null}
+                  </p>
+                ) : confirmando === x.entidade ? (
+                  <div className="space-y-2">
+                    <p className="text-tinta">
+                      Ao confirmar, você declara que leu a tese e os critérios acima. Os filiados
+                      deste sindicato que ela alcança passam a ver na tela deles o que podem
+                      fazer, e o sindicato é avisado.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Botao tamanho="pequeno" disabled={indo === x.entidade}
+                             onClick={() => void conferir(x.entidade, "conferir")}>
+                        {indo === x.entidade ? "Gravando..." : "Confirmo: está conferida"}
+                      </Botao>
+                      <Botao tipo="secundario" tamanho="pequeno" onClick={() => setConfirmando("")}>
+                        Cancelar
+                      </Botao>
+                    </div>
+                  </div>
+                ) : x.pode_conferir ? (
+                  <Botao tipo="secundario" tamanho="pequeno" onClick={() => setConfirmando(x.entidade)}>
+                    Marcar como conferida
+                  </Botao>
+                ) : (
+                  <p>Ainda não conferida{x.por_que_nao ? `: ${x.por_que_nao}.` : "."}</p>
+                )}
+              </div>
             </div>
           ))}
           <details className="text-[15px] text-tinta/80">
@@ -462,9 +524,10 @@ function LinhaDaTese({
           ) : null}
           {!tese.conferida && !pendente ? (
             <p className="text-sm text-tinta/60">
-              Simulação: vale depois que um advogado conferir a tese.
+              Enquanto não for conferida, os números são simulação e o filiado não vê permissão.
             </p>
           ) : null}
+          {erro ? <p className="text-[15px] text-alerta" role="alert">{erro}</p> : null}
         </div>
       ) : null}
     </div>
@@ -746,6 +809,7 @@ export function Escritorio({
                 token={token}
                 aberta={teseAberta === t.id}
                 onAlternar={() => setTeseAberta((a) => (a === t.id ? "" : t.id))}
+                onMudou={() => setVersao((v) => v + 1)}
               />
             ))}
           </div>
