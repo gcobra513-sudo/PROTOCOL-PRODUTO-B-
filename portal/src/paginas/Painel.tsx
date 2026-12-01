@@ -57,6 +57,7 @@ import {
   fatosDaLeitura,
   filtrarPessoas,
   rotuloDoDono,
+  motivoDito,
   situacaoDaPessoa,
   frasesDaMudanca,
   fracao,
@@ -1117,11 +1118,15 @@ function NomePorNome({
 
       <div className="space-y-1">
         {filtradas.slice(0, mostrando).map((p) => (
+          // UMA LINHA POR PESSOA, com a situação em etiquetas (01/12/2026).
+          // Era uma segunda linha de texto cinza, igual em quase todas —
+          // "depende do filiado · depende do sindicato · depende do
+          // tribunal" — e quem já pode não saltava aos olhos.
           <div
             key={`${p.cpf}-${p.nome}`}
-            className="border-b border-borda py-2 text-sm"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-borda py-2.5 text-sm"
           >
-            <p className="text-tinta">
+            <p className="min-w-0 flex-1 basis-64 text-tinta">
               {p.nome}
               <span className="ml-2 text-tinta/50">{p.cpf}</span>
               {!p.cadastrou ? (
@@ -1130,7 +1135,21 @@ function NomePorNome({
                 </span>
               ) : null}
             </p>
-            <p className="mt-0.5 text-tinta/70">{situacaoDaPessoa(p)}</p>
+            <p className="flex flex-wrap gap-1.5">
+              {p.pode ? (
+                <span className="rounded-full border border-bom/40 bg-bom/10 px-2.5 py-0.5 text-[13px] font-semibold text-bom">
+                  já pode
+                </span>
+              ) : null}
+              {p.depende_de.map((dono) => (
+                <span key={dono} className="rounded-full border border-borda bg-papel px-2.5 py-0.5 text-[13px] text-tinta/75">
+                  {rotuloDoDono(dono)}
+                </span>
+              ))}
+              {!p.pode && p.depende_de.length === 0 ? (
+                <span className="text-[13px] text-tinta/60">{situacaoDaPessoa(p)}</span>
+              ) : null}
+            </p>
           </div>
         ))}
       </div>
@@ -2005,10 +2024,12 @@ export function Painel({
 
   if (secao === "parceiros") return <Parceiros entidade={entidade} token={token} />;
 
-  // NO TELEFONE, O QUE FICA ACIMA DAS ABAS SÓ APARECE NO RESUMO. Medido em
-  // 28/11/2026 num iPhone: quem tocava em "Filiados" via a mesma tela e meia
-  // de assistente, números e novidades antes de chegar à lista.
-  const soNoResumo = aba === "resumo" ? "" : "hidden lg:block";
+  // O QUE FICA ACIMA DAS ABAS SÓ APARECE NO RESUMO. Medido em 28/11/2026
+  // num iPhone: quem tocava em "Filiados" via a mesma tela e meia de
+  // assistente, números e novidades antes de chegar à lista. E no
+  // computador (01/12/2026) era o mesmo: 700 pontos de rolagem antes do
+  // conteúdo de cada aba, repetidos em todas.
+  const soNoResumo = aba === "resumo" ? "" : "hidden";
 
   return (
     // `flex` e não `space-y`: é o que deixa as abas subirem para o topo no
@@ -2046,7 +2067,7 @@ export function Painel({
           </button>
         </p>
       ) : null}
-      <div className={"grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 " + (aba === "resumo" ? "grid" : "hidden lg:grid")}>
+      <div className={"grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 " + (aba === "resumo" ? "grid" : "hidden")}>
         <Destaque
           cor="roxo"
           icone={<Users className="h-5 w-5" aria-hidden="true" />}
@@ -2095,7 +2116,7 @@ export function Painel({
         <button
           type="button"
           onClick={() => abrirQuadro("podem")}
-          className={"w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-bom/30 bg-bom/10 px-5 py-4 text-left hover:bg-bom/15 " + (aba === "resumo" ? "flex" : "hidden lg:flex")}
+          className={"w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-bom/30 bg-bom/10 px-5 py-4 text-left hover:bg-bom/15 " + (aba === "resumo" ? "flex" : "hidden")}
         >
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-bom text-white">
             <BadgeCheck className="h-5 w-5" aria-hidden="true" />
@@ -2301,7 +2322,7 @@ export function Painel({
                     <span className="text-tinta">
                       {p.nome || "(sem nome no acervo)"}
                     </span>
-                    <span className="ml-2 text-tinta/70">{p.motivo}</span>
+                    <span className="ml-2 text-tinta/70">{motivoDito(p.motivo)}</span>
                   </div>
                 ))}
               </div>

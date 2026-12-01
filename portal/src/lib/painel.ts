@@ -784,3 +784,12 @@ export function emailsDaInscricao(podem: number): string {
     ? "Isto manda até 1 e-mail de convite e, perto do prazo, até 1 de lembrete."
     : `Isto manda até ${n} e-mails de convite e, perto do prazo, até ${n} de lembrete.`;
 }
+
+/** Por que o sindicato não alcança alguém, em palavras de quem vai ligar.
+ *  O servidor explica o motivo com o termo de quem programa ("não fecha o
+ *  dígito verificador"); o gestor precisa saber o que corrigir na planilha. */
+export function motivoDito(motivo: string): string {
+  if (/dígito verificador/i.test(motivo)) return "CPF com erro de digitação na planilha";
+  if (/sem e-mail/i.test(motivo)) return "sem e-mail na planilha";
+  return motivo;
+}

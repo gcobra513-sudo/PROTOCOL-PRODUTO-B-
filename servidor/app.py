@@ -4262,7 +4262,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             "id": _id_do_documento(linha),
             "nome": linha["nome"] or "(sem nome na base)",
             "tipo": linha["tipo"],
-            "rotulo": _rotulo_do_tipo(linha["tipo"]),
+            # O RÓTULO DE QUEM LÊ, não o do cadastro: aquele diz "Sentença,
+            # se você tiver", que é conversa com o filiado.
+            "rotulo": (escritorios.ROTULOS.get(linha["tipo"], "").capitalize()
+                       or _rotulo_do_tipo(linha["tipo"])),
             "recebido_em": linha["recebido_em"].isoformat(timespec="seconds"),
         }
 

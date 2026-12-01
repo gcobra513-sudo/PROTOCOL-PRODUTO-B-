@@ -61,40 +61,43 @@ function Selo({ tom, children }: { tom: Tom; children: React.ReactNode }) {
 }
 
 /** As pendências, por quem destrava. É o bloco que existe para a pessoa não
- *  precisar ligar: cada grupo diz de quem é e o que esperar. */
-function Pendencias({ grupos }: { grupos: api.GrupoDePendencia[] }) {
-  const comItens = grupos.filter((g) => g.itens.length > 0);
+ *  precisar ligar: cada grupo diz de quem é e o que esperar.
+ *
+ *  EM DOIS LUGARES (01/12/2026). O que depende DELA sobe para o começo da
+ *  tela, à vista. O que depende do sindicato e do tribunal vai para o fim,
+ *  recolhido: era uma lista longa de termos jurídicos sobre os quais ela não
+ *  pode fazer nada, na frente da notícia que ela veio ver. */
+function Pendencias({ grupos, de }: { grupos: api.GrupoDePendencia[]; de: "voce" | "outros" }) {
+  const comItens = grupos.filter(
+    (g) => g.itens.length > 0 && (g.quem === "VOCE") === (de === "voce"),
+  );
   if (comItens.length === 0) return null;
-  // O TEXTO MUDA QUANDO NÃO HÁ NADA SEU. Dizia sempre "você só precisa agir
-  // no primeiro grupo" — e quando o grupo "depende de você" está vazio, o
-  // primeiro grupo é o do sindicato. A frase mandava a pessoa providenciar o
-  // que não é dela, que é o oposto do que esta tela existe para fazer.
-  const seu = grupos.find((g) => g.quem === "VOCE")?.itens.length ?? 0;
+  const lista = comItens.map((g) => (
+    <div key={g.quem} className="rounded-md border border-borda bg-papel p-4">
+      <p className="font-semibold text-tinta">{g.titulo}</p>
+      <p className="mt-1 text-[14px] leading-relaxed text-tinta/70">{g.explicacao}</p>
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-[15px] text-tinta">
+        {g.itens.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  ));
+  if (de === "voce") {
+    return <Cartao titulo="O que depende de você">{lista}</Cartao>;
+  }
+  const quantos = comItens.reduce((n, g) => n + g.itens.length, 0);
   return (
     <Cartao
-      titulo="O que ainda falta, e de quem é"
-      explicacao={
-        seu > 0
-          ? "Separado por quem resolve. Você só precisa agir no primeiro grupo."
-          : "Separado por quem resolve. Nada aqui depende de você agora — não é preciso fazer nada nem ligar."
-      }
+      titulo="O que não depende de você"
+      explicacao="Está com o sindicato ou com o tribunal. Não é preciso fazer nada nem ligar."
     >
-      {comItens.map((g) => (
-        <div
-          key={g.quem}
-          className="rounded-md border border-borda bg-papel p-4"
-        >
-          <p className="font-semibold text-tinta">{g.titulo}</p>
-          <p className="mt-1 text-[14px] leading-relaxed text-tinta/70">
-            {g.explicacao}
-          </p>
-          <ul className="mt-3 list-disc space-y-1 pl-5 text-[15px] text-tinta">
-            {g.itens.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      <details>
+        <summary className="min-h-[44px] cursor-pointer text-[16px] font-medium text-acento underline">
+          {quantos === 1 ? "Ver o item que está com eles" : `Ver os ${quantos} itens que estão com eles`}
+        </summary>
+        <div className="mt-3 space-y-4">{lista}</div>
+      </details>
     </Cartao>
   );
 }
@@ -198,19 +201,27 @@ function Trilha({
                 Período considerado: <strong>{faixa}</strong>.
               </p>
             ) : null}
-            {o.motivos.length > 0 ? (
+            {/* QUANDO NÃO PODE AINDA, O PORQUÊ FICA À VISTA: é a resposta.
+                Quando pode, os motivos e as ressalvas são o apoio da
+                resposta — a um toque, e não na frente do resultado. */}
+            {o.veredicto !== "PODE" && o.motivos.length > 0 ? (
               <ul className="mt-2 space-y-1 text-[14px] leading-relaxed text-tinta/70">
                 {o.motivos.map((m) => (
                   <li key={m}>{comoFrase(semPrefixo(m, o.rotulo))}</li>
                 ))}
               </ul>
             ) : null}
-            {o.notas.length > 0 ? (
-              <ul className="mt-2 space-y-1 text-[14px] leading-relaxed text-tinta/60">
-                {o.notas.map((n) => (
-                  <li key={n}>{comoFrase(semPrefixo(n, o.rotulo))}</li>
-                ))}
-              </ul>
+            {(o.veredicto === "PODE" ? o.motivos.length : 0) + o.notas.length > 0 ? (
+              <details className="mt-2">
+                <summary className="min-h-[44px] cursor-pointer text-[15px] font-medium text-acento underline">
+                  Em que esta resposta se apoia
+                </summary>
+                <ul className="mt-1 space-y-1 text-[14px] leading-relaxed text-tinta/70">
+                  {(o.veredicto === "PODE" ? o.motivos : []).concat(o.notas).map((m) => (
+                    <li key={m}>{comoFrase(semPrefixo(m, o.rotulo))}</li>
+                  ))}
+                </ul>
+              </details>
             ) : null}
             {/* A CONTA, quando ela existe. O número vem com o que ele NÃO
                 é escrito logo abaixo, no mesmo quadro: separado dele, o
@@ -437,9 +448,40 @@ export function MinhasAcoes({
           que pede uma decisão da pessoa. */}
       <Convites convites={dados.inscricoes ?? []} token={token}
                 onMudou={() => setVersao((v) => v + 1)} onCadastrar={onCadastrar} />
+      <Cartao
+        titulo={dados.filiado ? `Olá, ${dados.filiado}` : "Minhas ações"}
+        explicacao={resumo(dados.acoes, doFiliado)}
+      >
+        {/* O limite vem do servidor e aparece na tela, não no rodapé: a
+            pessoa que lê "não é parecer" é a que não cria expectativa. */}
+        {/* NEUTRO: é o limite do que a tela afirma, não um erro. */}
+        <Aviso tom="neutro">{dados.aviso}</Aviso>
+      </Cartao>
+
+      {/* A ORDEM É A DE QUEM LÊ (01/12/2026): com quem o caso está e o que
+          depende dela; depois o que já dá para fazer; depois o resto. A boa
+          notícia ficava a mais da metade da tela, abaixo de uma lista do
+          que o sindicato e o tribunal ainda vão fazer. */}
+      <ComQuemEsta casos={dados.encaminhamentos ?? []} />
+      <Pendencias grupos={dados.pendencias} de="voce" />
+      <Trilha
+        trilha="executar"
+        oportunidades={dados.oportunidades.filter(
+          (o) => o.trilha === "executar",
+        )}
+      />
+      <Acoes acoes={dados.acoes} semCadastro={!dados.filiado} onCadastrar={onCadastrar} />
+      <Trilha
+        trilha="ajuizar"
+        oportunidades={dados.oportunidades.filter(
+          (o) => o.trilha === "ajuizar",
+        )}
+      />
+      <Pendencias grupos={dados.pendencias} de="outros" />
       {/* A ESCOLHA É DELA: os convites e lembretes de inscrição chegam por
           e-mail, e quem não quer desliga aqui. O convite continua na tela. */}
       <p className="text-[15px] text-tinta/70">
+        {dados.categorias.length > 0 ? `Categoria considerada: ${dados.categorias.join(", ")}. ` : ""}
         {dados.avisos_de_inscricao === false
           ? "Você não recebe por e-mail os avisos de inscrição do sindicato. "
           : "O sindicato avisa você por e-mail quando abre uma inscrição. "}
@@ -456,36 +498,6 @@ export function MinhasAcoes({
           {dados.avisos_de_inscricao === false ? "Voltar a receber" : "Não quero receber"}
         </button>
       </p>
-      <Cartao
-        titulo={dados.filiado ? `Olá, ${dados.filiado}` : "Minhas ações"}
-        explicacao={resumo(dados.acoes, doFiliado)}
-      >
-        {/* O limite vem do servidor e aparece na tela, não no rodapé: a
-            pessoa que lê "não é parecer" é a que não cria expectativa. */}
-        {/* NEUTRO: é o limite do que a tela afirma, não um erro. */}
-        <Aviso tom="neutro">{dados.aviso}</Aviso>
-        {dados.categorias.length > 0 ? (
-          <p className="text-[14px] text-tinta/60">
-            Categoria considerada: {dados.categorias.join(", ")}.
-          </p>
-        ) : null}
-      </Cartao>
-
-      <ComQuemEsta casos={dados.encaminhamentos ?? []} />
-      <Pendencias grupos={dados.pendencias} />
-      <Acoes acoes={dados.acoes} semCadastro={!dados.filiado} onCadastrar={onCadastrar} />
-      <Trilha
-        trilha="executar"
-        oportunidades={dados.oportunidades.filter(
-          (o) => o.trilha === "executar",
-        )}
-      />
-      <Trilha
-        trilha="ajuizar"
-        oportunidades={dados.oportunidades.filter(
-          (o) => o.trilha === "ajuizar",
-        )}
-      />
     </div>
   );
 }
