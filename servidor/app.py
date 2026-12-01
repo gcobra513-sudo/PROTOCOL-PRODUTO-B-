@@ -3575,7 +3575,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             arquivo: UploadFile = File(...)) -> dict:
         # A sessão ANTES de ler o corpo: quem não é do escritório não faz o
         # servidor carregar arquivo.
-        _do_escritorio(apelido, pedido)
+        ent, _ = _do_escritorio(apelido, pedido)
+        _auditar(ent, "enviar_modelo_de_procuracao",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
         corpo = await _ler_limitado(arquivo, procuracoes.TETO_EM_BYTES)
         return await run_in_threadpool(
             _guardar_modelo, apelido, pedido, acao, corpo)
@@ -3585,7 +3587,6 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         ent, dele = _do_escritorio(apelido, pedido)
         quem = _sessao_de(pedido).cpf_hash
         pasta = ent.pasta(cfg.raiz)
-        _auditar(ent, "enviar_modelo_de_procuracao", quem_hash=quem)
         if not corpo or not validacao.parece_pdf(corpo):
             raise _problema(422, "envie o modelo em PDF")
         aberto = pdf_isolado.abrir(corpo)
@@ -3627,6 +3628,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             corpo: dict = Body(default_factory=dict)) -> Response:
         ent, dele = _do_escritorio(apelido, pedido)
         pasta = ent.pasta(cfg.raiz)
+        _auditar(ent, "ver_modelo_pelo_escritorio",
+                 quem_hash=_sessao_de(pedido).cpf_hash)
         m = procuracoes.de(pasta, dele.id, str(corpo.get("acao") or ""),
                            str(corpo.get("sha") or ""))
         try:
