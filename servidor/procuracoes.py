@@ -27,6 +27,11 @@ AS REGRAS:
    apagamento a pedido não tem o que tirar daqui. Quem fez cada ato fica no
    registro de leituras do servidor, não neste arquivo.
 
+7. **A assinatura é por fora, e a do gov.br serve** (confirmado pelo dono
+   do produto em 01/12/2026). O filiado assina à mão ou pelo assinador do
+   gov.br e envia o PDF assinado como `procuracao.pdf`. O produto não
+   assina nem confere assinatura: quem confere é o escritório.
+
 O ARQUIVO (`procuracoes.jsonl`) é uma linha por ato. Os PDFs ficam em
 `modelos_de_procuracao/<sha256>.pdf`: o nome É a conferência — o que se lê
 do disco tem de dar a mesma impressão digital, senão não é servido.
