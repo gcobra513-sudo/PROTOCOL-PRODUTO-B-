@@ -441,6 +441,57 @@ def _celula(valor) -> str:
     return str(valor).strip()
 
 
+def _medir_partes(corpo: bytes, partes) -> None:
+    """Descomprime cada parte do zip em pedaços, contando, e recusa a que
+    passa do tamanho que declarou. Para na hora em que passa: nunca segura
+    mais de um pedaço na memória."""
+    import struct
+    import zipfile
+    import zlib
+
+    for info in partes:
+        if info.compress_type == zipfile.ZIP_STORED:
+            if info.compress_size != info.file_size:
+                raise AcervoIlegivel(
+                    "a planilha declara um tamanho que não é o do conteúdo")
+            continue
+        if info.compress_type != zipfile.ZIP_DEFLATED:
+            raise AcervoIlegivel(
+                "a planilha usa uma compressão que este servidor não abre — "
+                "salve de novo como .xlsx ou como CSV")
+        # O conteúdo começa depois do cabeçalho local, que tem nome e
+        # campo extra de tamanho próprio (não os do índice).
+        inicio = info.header_offset
+        cabecalho = corpo[inicio:inicio + 30]
+        if len(cabecalho) < 30 or cabecalho[:4] != b"PK\x03\x04":
+            raise AcervoIlegivel(
+                "o arquivo tem nome de planilha do Excel e não abre como uma")
+        nome, extra = struct.unpack("<HH", cabecalho[26:30])
+        dados = memoryview(corpo)[inicio + 30 + nome + extra:
+                                  inicio + 30 + nome + extra
+                                  + info.compress_size]
+        descompressor = zlib.decompressobj(-15)
+        medido = 0
+        pedaco = bytes(dados[:65536])
+        resto = 65536
+        while pedaco:
+            try:
+                saida = descompressor.decompress(pedaco, 1 << 20)
+            except zlib.error:
+                raise AcervoIlegivel(
+                    "o arquivo tem nome de planilha do Excel e não abre "
+                    "como uma") from None
+            medido += len(saida)
+            if medido > info.file_size:
+                raise AcervoIlegivel(
+                    "a planilha declara um tamanho menor que o do conteúdo. "
+                    "Salve de novo como .xlsx ou como CSV.")
+            pedaco = descompressor.unconsumed_tail
+            if not pedaco and not descompressor.eof:
+                pedaco = bytes(dados[resto:resto + 65536])
+                resto += 65536
+
+
 def _linhas_de_xlsx(corpo: bytes) -> tuple[list[str], list[dict[str, str]]]:
     """(cabeçalho, registros) da PRIMEIRA folha de um .xlsx.
 
@@ -448,10 +499,13 @@ def _linhas_de_xlsx(corpo: bytes) -> tuple[list[str], list[dict[str, str]]]:
     "salvar como" no formato certo — e é nessa conversão que o `;`, o
     latin-1 e o zero à esquerda do CPF se perdem.
 
-    UM .XLSX É UM ZIP, e isto abre arquivo mandado por um gestor. Então o
-    tamanho DECLARADO do conteúdo é somado antes de abrir: no Python deste
-    projeto o `zipfile` não lê além do tamanho declarado, então um arquivo
-    que mente para menos sai truncado e vira erro de leitura, não bomba.
+    UM .XLSX É UM ZIP, e isto abre arquivo mandado por um gestor. O tamanho
+    DECLARADO do conteúdo é somado antes de abrir — e cada parte é MEDIDA
+    contra o que declarou (`_medir_partes`). Só somar o declarado não
+    bastava: a biblioteca de planilha descomprime a parte inteira antes de
+    cortar pelo declarado, e um arquivo de poucos KiB que dizia ter 1.000
+    bytes expandia dezenas de MiB dentro do servidor (auditoria de
+    01/12/2026).
     """
     import zipfile
 
@@ -459,6 +513,8 @@ def _linhas_de_xlsx(corpo: bytes) -> tuple[list[str], list[dict[str, str]]]:
         with zipfile.ZipFile(io.BytesIO(corpo)) as z:
             declarado = sum(info.file_size for info in z.infolist())
             nomes = set(z.namelist())
+            if declarado <= TETO_DO_XLSX_ABERTO:
+                _medir_partes(corpo, z.infolist())
     except zipfile.BadZipFile:
         raise AcervoIlegivel(
             "o arquivo tem nome de planilha do Excel e não abre como uma"

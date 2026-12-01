@@ -565,6 +565,46 @@ def teste_planilha_com_coluna_ou_linha_demais_e_recusada():
 TESTES.append(teste_planilha_com_coluna_ou_linha_demais_e_recusada)
 
 
+def teste_planilha_que_mente_o_tamanho_e_recusada_sem_expandir():
+    """Auditoria de 01/12/2026 (média). Um .xlsx é um zip, e a defesa contra
+    bomba somava o tamanho DECLARADO no índice. A biblioteca de planilha,
+    porém, descomprime o conteúdo inteiro antes de cortar pelo declarado:
+    um arquivo de poucos KiB que declarava 1.000 bytes expandia dezenas de
+    MiB dentro do servidor. O teto passa a valer sobre o que é MEDIDO."""
+    import io, resource, struct, zipfile, zlib
+
+    def montar(mib, mentir):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", b" " * (mib * 1024 * 1024))
+            z.writestr("xl/workbook.xml", b"<workbook/>")
+        d = bytearray(b.getvalue())
+        if mentir:
+            struct.pack_into("<L", d, 22, 1000)
+            c = d.find(b"PK\x01\x02"); struct.pack_into("<L", d, c + 24, 1000)
+            crc = zlib.crc32(b" " * 1000)
+            struct.pack_into("<L", d, 14, crc); struct.pack_into("<L", d, c + 16, crc)
+        return bytes(d)
+
+    antes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    pessoas, problemas = acervo.ler_bytes(montar(96, True), "base.xlsx")
+    cresceu = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - antes) / 1024
+    checa(pessoas == [] and problemas and "tamanho" in " ".join(problemas),
+          f"a planilha que mente o tamanho não foi recusada pelo motivo certo: {problemas}")
+    checa(cresceu < 40, f"A PLANILHA QUE MENTE EXPANDIU NA MEMÓRIA: {cresceu:.0f} MiB a mais")
+    # A planilha de verdade continua entrando.
+    import openpyxl
+    livro = openpyxl.Workbook(); f = livro.active
+    f.append(["cpf", "nome", "email"]); f.append(["11144477735", "FULANA DE TAL (CADASTRO DE EXEMPLO)", "f@exemplo.invalid"])
+    b = io.BytesIO(); livro.save(b)
+    pessoas, problemas = acervo.ler_bytes(b.getvalue(), "base.xlsx")
+    checa(len(pessoas) == 1 and not problemas, f"a planilha honesta deixou de entrar: {problemas}")
+    print("  ok     o teto vale sobre o tamanho medido, não o declarado")
+
+
+TESTES.append(teste_planilha_que_mente_o_tamanho_e_recusada_sem_expandir)
+
+
 def main() -> int:
     print("=" * 70)
     print("ACERVO DO SINDICATO — a planilha como ela vem")
