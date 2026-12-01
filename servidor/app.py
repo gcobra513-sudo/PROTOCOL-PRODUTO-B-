@@ -2538,7 +2538,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             ) from None
 
         try:
-            plano = ingestao.plano_do_portao(ent.pasta(cfg.raiz), ficam)
+            plano = ingestao.plano_do_portao(
+                ent.pasta(cfg.raiz), ficam,
+                conta_de=ingestao.contas_verificadas(
+                    cfg.raiz, ent.apelido, portao.marcar_cpf))
         except ingestao.IngestaoRecusada as e:
             log.error("PLANILHA recusada ent=%s: %s", ent.apelido, e)
             raise _problema(

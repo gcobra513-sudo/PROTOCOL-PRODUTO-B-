@@ -339,6 +339,24 @@ def ha_pelo_marcador(raiz: pathlib.Path, entidade: str, cpf_hash: str) -> bool:
     return False
 
 
+def emails_verificados(raiz: pathlib.Path, entidade: str) -> dict[str, str]:
+    """`{marcador do CPF: e-mail}` das contas VERIFICADAS deste sindicato.
+
+    É A PERGUNTA DA PLANILHA: quem já tem conta verificada tem destino, e o
+    e-mail que o gestor escreve não pode abrir outra porta para o mesmo CPF
+    (auditoria de 01/12/2026). Como `ha_pelo_marcador`, não precisa do
+    segredo e não cria o arquivo. Só as verificadas: a que não é não segura
+    o CPF de ninguém.
+    """
+    caminho = pathlib.Path(raiz) / ARQUIVO
+    if not caminho.is_file():
+        return {}
+    with _abrir(caminho) as cx:
+        return dict(cx.execute(
+            "SELECT cpf_hash, email FROM contas WHERE entidade = ? AND "
+            "verificada = 1", (entidade,)).fetchall())
+
+
 def esquecer_pelo_marcador(raiz: pathlib.Path, entidade: str,
                            cpf_hash: str) -> int:
     """Apaga a conta e os pedidos deste marcador. Para o apagamento a

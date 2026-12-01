@@ -145,7 +145,35 @@ class PlanoDoPortao:
         }
 
 
-def plano_do_portao(pasta: pathlib.Path, pessoas: list) -> PlanoDoPortao:
+def contas_verificadas(raiz: pathlib.Path, apelido: str, marcador_de):
+    """A função `cpf -> e-mail da conta verificada` (ou `None`), para
+    `plano_do_portao`. Uma leitura só do arquivo de contas; o marcador de
+    cada CPF só é calculado para quem a planilha traz como novo."""
+    from . import contas
+
+    try:
+        mapa = contas.emails_verificados(raiz, apelido)
+    except Exception as e:  # noqa: BLE001 — arquivo estragado, trancado…
+        raise IngestaoRecusada(
+            f"as contas desta entidade não puderam ser lidas "
+            f"({type(e).__name__}). Sem elas não dá para saber quem já entra"
+        ) from None
+    if not mapa:
+        return lambda cpf: None
+
+    def conta_de(cpf: str):
+        try:
+            return mapa.get(marcador_de(cpf))
+        except RuntimeError as e:
+            # A ferramenta de linha de comando sem o segredo: há contas
+            # verificadas e não dá para saber de quem. Falha fechada.
+            raise IngestaoRecusada(str(e)) from None
+
+    return conta_de
+
+
+def plano_do_portao(pasta: pathlib.Path, pessoas: list, *,
+                    conta_de) -> PlanoDoPortao:
     """Lê a planilha contra o portão de HOJE. Não escreve nada.
 
     A REGRA INTEIRA: quem já tem destino no portão não muda de destino por
@@ -155,6 +183,16 @@ def plano_do_portao(pasta: pathlib.Path, pessoas: list) -> PlanoDoPortao:
     `filiados.csv` deixaria o CPF de um gestor parecer novo — ele entraria
     no rol de filiados com o e-mail da planilha, e como o portão consulta
     esse rol primeiro, o código do gestor passaria a ir para lá.
+
+    E A CONTA VERIFICADA É DESTINO TAMBÉM (auditoria de 01/12/2026). Quem
+    criou a própria conta e a verificou pelo documento não tem linha em rol
+    nenhum; olhando só os róis ele parecia novo, e o e-mail da planilha
+    virava uma segunda porta para o CPF dele — por código, sem a senha.
+    `conta_de(cpf)` devolve o e-mail da conta verificada, ou `None`; é
+    exigido, sem padrão, para que nenhum caminho monte o plano sem olhar.
+    E-mail diferente do da conta é TROCA, com o da conta como "de": espera
+    quem opera, e a dona é avisada no endereço que ela escolheu. A conta
+    NÃO verificada não entra nesta conta: ela não segura o CPF de ninguém.
 
     A PLANILHA NÃO TIRA NINGUÉM DO ACESSO. Se tirasse, a regra teria porta
     dos fundos: uma planilha sem a pessoa, outra com ela e o e-mail novo, e
@@ -255,7 +293,13 @@ def plano_do_portao(pasta: pathlib.Path, pessoas: list) -> PlanoDoPortao:
             continue
         (email,) = usaveis.values()
         if atual is None:
-            candidatos.append((cpf, email))
+            da_conta = conta_de(cpf)
+            if not da_conta or rol.mesmo_email(da_conta, email):
+                candidatos.append((cpf, email))
+            elif pedidos.foi_recusada(cpf, email):
+                plano.recusadas += 1
+            else:
+                plano.trocas.append((cpf, da_conta, email))
         elif rol.mesmo_email(atual, email):
             if cpf in pedidos.pendentes:
                 plano.retiradas.append(cpf)
@@ -337,18 +381,21 @@ def gravar_planilha(ent: Entidade, raiz: pathlib.Path, pessoas: list, *,
         pessoas, apagadas = sem_apagados(
             pessoas, banco_url=banco_url, apelido=ent.apelido,
             marcador_de=marcador_de)
-        feito = _gravar_planilha(ent, pasta, pessoas, origem=origem,
-                                 banco_url=banco_url, quem=quem)
+        feito = _gravar_planilha(
+            ent, pasta, pessoas, origem=origem, banco_url=banco_url,
+            quem=quem,
+            conta_de=contas_verificadas(raiz, ent.apelido, marcador_de))
     return {**feito, "apagadas": apagadas}
 
 
 def _gravar_planilha(ent: Entidade, pasta: pathlib.Path, pessoas: list, *,
-                     origem: str, banco_url: str, quem: str) -> dict:
+                     origem: str, banco_url: str, quem: str,
+                     conta_de) -> dict:
     retrato = completude.retratar(pessoas)
     # ANTES de gravar qualquer coisa: se o rol não dá para ler, isto levanta
     # e a planilha não entra pela metade — base nova com acesso velho é o
     # estado em que o sindicato vê a pessoa no painel e ela não entra.
-    plano = plano_do_portao(pasta, pessoas)
+    plano = plano_do_portao(pasta, pessoas, conta_de=conta_de)
     registro = {
         "ingerido_em": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "origem": pathlib.PurePath(origem).name,
