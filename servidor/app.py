@@ -34,6 +34,7 @@ import json
 import logging
 import datetime as dt
 import pathlib
+import ipaddress
 import re
 import threading
 import time
@@ -333,6 +334,13 @@ def _origem_crua(pedido: Request, cfg: Config) -> str:
     # como outro qualquer, e quem pede escolheria a chave.
     if cfg.cabecalho_do_cliente:
         declarado = pedido.headers.get(cfg.cabecalho_do_cliente, "").strip()
+        # SÓ UM ENDEREÇO DE REDE É ORIGEM. Texto qualquer, ou uma lista,
+        # não é o que o proxy escreve — e aceito como chave deixaria quem
+        # pede inventar uma origem nova a cada pedido.
+        try:
+            declarado = str(ipaddress.ip_address(declarado))
+        except ValueError:
+            declarado = ""
         # Sem o cabeçalho, cai no endereço do socket — nunca em "passa".
         return declarado or peer or "desconhecido"
     if peer and peer in cfg.proxies_confiaveis:
@@ -377,6 +385,15 @@ class EsquecerORetratoAoMudar:
     """
 
     _ROTA = re.compile(r"^/api/entidade/([^/]+)/")
+    #: POST QUE SÓ LÊ. Usam POST para o CPF e a pergunta não irem na linha do
+    #: endereço, e não mudam a base. Sem esta lista, uma sessão de escritório
+    #: alternava a pergunta ao Proto com uma leitura e obrigava a conta da
+    #: base inteira em laço (auditoria de 01/12/2026). Rota nova de gravação
+    #: continua avisando sozinha: a lista é do que NÃO grava.
+    _SO_LEEM = re.compile(
+        r"^/api/entidade/[^/]+/"
+        r"(atendimento|escritorio/atendimento|escritorio/documento|"
+        r"identidades/ver)/?$")
 
     def __init__(self, app, retratos) -> None:
         self.app = app
@@ -386,7 +403,7 @@ class EsquecerORetratoAoMudar:
         casou = (self._ROTA.match(scope.get("path", ""))
                  if scope["type"] == "http" and scope.get("method") == "POST"
                  else None)
-        if casou is None:
+        if casou is None or self._SO_LEEM.match(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
 
@@ -1085,9 +1102,13 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """Este CPF é de alguém da base do sindicato — e que não pediu para
         sair? Só para esses existe conta."""
         digitos = validacao.so_digitos(cpf)
+        # A PERGUNTA É SOBRE UM CPF, E É UM CPF QUE SE PEDE AO BANCO. Lia a
+        # base inteira do sindicato (400 MB com 40 mil pessoas) a cada
+        # pedido de rotas ANÔNIMAS — confirmar, entrar, criar —, antes de
+        # qualquer teto (auditoria de 01/12/2026).
         na_base = digitos in ingestao.cpfs_da_base(
             cfg.banco_url if cfg.tem_banco else "", ent.apelido,
-            ent.pasta(cfg.raiz))
+            ent.pasta(cfg.raiz), so=[digitos])
         if not na_base or not cfg.tem_banco:
             return na_base
         try:
@@ -2432,8 +2453,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 portao=portao,
             )
         except Exception:  # noqa: BLE001
+            # O MARCADOR COM SEGREDO, nunca o resumo sem chave: o CPF tem um
+            # bilhão de valores, e um SHA-256 puro dele se desfaz em minutos
+            # (auditoria de 01/12/2026) — no log de quem pediu para sumir.
             log.exception("APAGAR falhou ent=%s cpf=%s", ent.apelido,
-                          _hash_curto(cpf))
+                          marcador[:12])
             raise _problema(
                 500,
                 "não conseguimos concluir o apagamento. Nada foi apagado "
@@ -2441,7 +2465,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "e repita",
             ) from None
         log.info("apagado a pedido ent=%s cpf=%s vestigios=%d",
-                 ent.apelido, _hash_curto(cpf), len(saida["vestigios"]))
+                 ent.apelido, marcador[:12], len(saida["vestigios"]))
         return saida
 
     # ------------------------------------ a porta de entrada do sindicato

@@ -936,6 +936,110 @@ def a_lembranca_nao_sobra_para_o_proximo_do_aparelho():
         acesso._agora = original
 
 
+# ------------------------------------------- auditoria de 01/12/2026
+
+@teste
+def saber_se_um_cpf_e_da_base_nao_le_a_base_inteira():
+    """Auditoria de 01/12/2026 (média). `/api/conta/confirmar` é anônima e,
+    antes de qualquer teto, lia a base INTEIRA do sindicato só para saber se
+    um CPF estava nela: 400 MB por pedido com 40 mil pessoas, numa máquina
+    de 1 GB. A pergunta é sobre UM CPF, e é isso que se pede ao banco."""
+    from servidor import banco
+
+    cliente, entidade, _ = sindicato()
+    pedidos = []
+    original = banco.base
+    banco.base = lambda url, ent, cpfs=None: (pedidos.append(cpfs), original(url, ent, cpfs))[1]
+    try:
+        cliente.post("/api/conta/confirmar", json={"entidade": entidade, "cpf": COM_EMAIL, "codigo": "000000"})
+        cliente.post("/api/conta/entrar", json={"entidade": entidade, "cpf": COM_EMAIL, "senha": "qualquer uma"})
+        criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    finally:
+        banco.base = original
+    checa(pedidos and all(c is not None and len(list(c)) == 1 for c in pedidos),
+          f"ROTA ANÔNIMA LEU A BASE INTEIRA: {[None if c is None else len(list(c)) for c in pedidos]}")
+    # E a resposta continua certa: quem é da base cria conta, quem não é não.
+    _, c = criar(cliente, entidade, SEM_EMAIL, "sem@exemplo.invalid")
+    checa(c is not None and c.status_code == 200, "quem é da base deixou de conseguir criar conta")
+    r = cliente.post("/api/conta/criar", json={"entidade": entidade, "cpf": DE_FORA, "email": "x@exemplo.invalid", "senha": BOA})
+    checa("codigo_do_ensaio" not in r.json(), "quem não é da base recebeu código")
+
+
+@teste
+def pergunta_que_so_le_nao_apaga_o_retrato_do_painel():
+    """Auditoria de 01/12/2026. Todo POST sob /api/entidade/<x>/ que dava
+    certo mandava esquecer o retrato do painel — inclusive os que só LEEM
+    (o Proto, abrir um documento). Uma sessão de escritório alternava a
+    pergunta com uma leitura e obrigava a conta da base inteira em laço."""
+    import asyncio
+
+    from servidor.app import EsquecerORetratoAoMudar
+
+    esquecidos = []
+    class Retratos:
+        def esquecer(self, ent): esquecidos.append(ent)
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+    camada = EsquecerORetratoAoMudar(app, Retratos())
+    async def ir(caminho):
+        async def nada(_m=None): return {}
+        await camada({"type": "http", "method": "POST", "path": caminho}, nada, nada)
+    for caminho in ("/api/entidade/x/escritorio/atendimento", "/api/entidade/x/atendimento",
+                    "/api/entidade/x/identidades/ver", "/api/entidade/x/escritorio/documento"):
+        asyncio.run(ir(caminho))
+    checa(esquecidos == [], f"POST de leitura apagou o retrato: {esquecidos}")
+    for caminho in ("/api/entidade/x/planilha", "/api/entidade/x/chamadas", "/api/entidade/x/escritorio/casos",
+                    "/api/entidade/x/conferencia/abc"):
+        asyncio.run(ir(caminho))
+    checa(esquecidos == ["x"] * 4, f"POST que grava deixou de avisar o retrato: {esquecidos}")
+
+
+@teste
+def o_log_do_apagamento_nao_guarda_o_cpf_em_resumo_sem_chave():
+    """Auditoria de 01/12/2026. O log do apagamento a pedido gravava o
+    SHA-256 do CPF, sem segredo: o CPF tem um bilhão de valores, e quem lê
+    o log o recupera em minutos — justo de quem pediu para ser esquecido."""
+    import hashlib
+    import logging
+
+    cliente, entidade, _ = sindicato()
+    criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    linhas = []
+    class Pega(logging.Handler):
+        def emit(self, r): linhas.append(r.getMessage())
+    pega = Pega(); raiz = logging.getLogger("protocol"); raiz.addHandler(pega)
+    antes = raiz.level; raiz.setLevel(logging.INFO)
+    try:
+        r = te._apagar(cliente, entidade, {"cpf": COM_EMAIL, "motivo": "pedido do titular", "pedido_por": "g"},
+                       te._token(cliente, GESTOR, entidade))
+    finally:
+        raiz.removeHandler(pega); raiz.setLevel(antes)
+    checa(r.status_code == 200, f"apagar: {r.status_code}")
+    resumo = hashlib.sha256(COM_EMAIL.encode()).hexdigest()
+    tudo = "\n".join(linhas)
+    checa("APAG" in tudo.upper(), f"o apagamento não deixou linha no log: {linhas[-3:]}")
+    checa(resumo[:12] not in tudo and COM_EMAIL not in tudo, "O LOG DO APAGAMENTO GUARDA O CPF, em claro ou em resumo sem chave")
+
+
+@teste
+def cabecalho_de_cliente_que_nao_e_endereco_nao_vira_origem():
+    """Auditoria de 01/12/2026. O cabeçalho declarado (Fly-Client-IP) era
+    aceito com qualquer conteúdo como chave dos tetos por hora. O que não é
+    endereço de rede não é a origem de ninguém: vale o endereço do socket."""
+    from types import SimpleNamespace
+
+    from servidor.app import _origem_crua
+
+    cfg = SimpleNamespace(cabecalho_do_cliente="Fly-Client-IP", proxies_confiaveis=())
+    def pedido(valor):
+        return SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"), headers={"Fly-Client-IP": valor} if valor is not None else {})
+    checa(_origem_crua(pedido("203.0.113.7"), cfg) == "203.0.113.7", "endereço v4 válido")
+    checa(_origem_crua(pedido("2001:db8::1"), cfg) == "2001:db8::1", "endereço v6 válido")
+    for torto in ("um-texto-qualquer-0001", "203.0.113.7, 198.51.100.2", "1.2.3", ""):
+        checa(_origem_crua(pedido(torto), cfg) == "10.0.0.9", f"aceitou como origem o que não é endereço: {torto!r}")
+    checa(_origem_crua(pedido(None), cfg) == "10.0.0.9", "sem o cabeçalho, o socket")
+
+
 def main() -> int:
     print("=" * 70)
     print("CONTAS, PELO HTTP — criar, entrar, e a trava da não verificada")

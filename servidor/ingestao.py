@@ -390,7 +390,7 @@ def _gravar_planilha(ent: Entidade, pasta: pathlib.Path, pessoas: list, *,
 # ----------------------------------------------------------- os documentos
 
 def cpfs_da_base(banco_url: str, apelido: str,
-                 pasta: pathlib.Path) -> set[str]:
+                 pasta: pathlib.Path, so=None) -> set[str]:
     """Quem a entidade declarou atender. Do banco quando há banco; do rol em
     disco quando não há — e o rol é o mínimo, porque é por ele que alguém
     recebe código de acesso."""
@@ -398,10 +398,20 @@ def cpfs_da_base(banco_url: str, apelido: str,
     if banco_url:
         from . import banco
 
-        for r in banco.base(banco_url, apelido):
+        # `so` é para quem pergunta por pouca gente: o banco devolve só
+        # esses, em vez da base inteira.
+        for r in banco.base(banco_url, apelido, cpfs=so):
             digitos = validacao.so_digitos(r["linha"].get("cpf", ""))
             if digitos:
                 cpfs.add(digitos)
+    # O ROL É A RESERVA DE QUANDO NÃO HÁ BASE NENHUMA, não de quando esta
+    # pessoa não está nela: perguntando por poucos CPFs, "não achei" só vira
+    # "olhe o rol" se a base inteira estiver vazia.
+    if not cpfs and banco_url and so is not None:
+        from . import banco
+
+        if banco.tem_gente(banco_url, apelido):
+            return set()
     if not cpfs:
         try:
             cpfs = {validacao.so_digitos(k)
