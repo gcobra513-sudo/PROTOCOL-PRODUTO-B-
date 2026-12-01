@@ -790,6 +790,10 @@ export interface Tese {
   pode_desfazer?: boolean;
   /** Por que não dá para conferir, nas palavras do servidor. */
   por_que_nao?: string;
+  /** Tema incluído pelo portal: o escritório que incluiu, e se quem olha
+   *  pode retirá-lo. */
+  incluida_por?: string;
+  pode_retirar?: boolean;
   poderiam: number;
   dependem: number;
   fora: number;
@@ -837,6 +841,8 @@ export interface SindicatoDoEscritorio {
   aguardando: number;
   pendentes: number;
   teses?: Tese[];
+  /** As carreiras que este sindicato contratou. */
+  categorias?: string[];
 }
 
 /** Um tema novo, FORA do catálogo, que pode interessar. É sugestão para
@@ -1969,6 +1975,20 @@ export const decidirModeloDeProcuracao = (
 /** O modelo que o FILIADO baixa para assinar: o do escritório do caso dele. */
 export const baixarMinhaProcuracao = (token: string, acao: string) =>
   pdfDaSessao("/api/minha-procuracao", token, { acao }, "não foi possível baixar o modelo");
+
+/** O advogado inclui um tema do tribunal na lista de teses de um sindicato,
+ *  com a carreira e os critérios que ele escreve — ou retira o que incluiu. */
+export const manterTema = (
+  apelido: string, token: string,
+  corpo:
+    | { ato: "incluir"; tribunal: string; numero: string; categoria: string; criterios: string[] }
+    | { ato: "retirar"; tribunal: string; numero: string },
+) => comSessao<{ id: string }>(`${ent(apelido)}/escritorio/temas`, token, "não foi possível gravar", corpo);
+
+/** O sindicato só retira. */
+export const retirarTemaPeloSindicato = (apelido: string, token: string, tribunal: string, numero: string) =>
+  comSessao<{ id: string }>(`${ent(apelido)}/temas`, token, "não foi possível retirar",
+    { ato: "retirar", tribunal, numero });
 
 /** O advogado do escritório marca a tese como conferida (ou desfaz); o
  *  sindicato só desfaz. É o que faz o filiado alcançado ler "você pode". */

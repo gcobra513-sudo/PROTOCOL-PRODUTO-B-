@@ -165,6 +165,12 @@ def main() -> int:
                 str(x["tema"]) for x in
                 temas_do_catalogo(pathlib.Path(args.catalogos))
                 if str(x["tribunal"]) == "STF"}
+            # E OS QUE OS ESCRITÓRIOS INCLUÍRAM PELO PORTAL: tema incluído é
+            # tema acompanhado, e sem a tese ele nunca poderia ser conferido.
+            from servidor import temas_incluidos
+
+            acompanhados |= temas_incluidos.acompanhados_em_todos(
+                pathlib.Path(args.raiz), "STF")
 
             def tese_de(numero: str) -> bytes:
                 time.sleep(PAUSA)

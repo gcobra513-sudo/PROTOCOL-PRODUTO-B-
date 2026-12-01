@@ -59,6 +59,8 @@ export interface TeseJunta extends Tese {
     /** A conferência é de CADA sindicato: conferir num não confere no outro. */
     conferida: boolean; conferida_por: string; conferida_em: string;
     pode_conferir: boolean; pode_desfazer: boolean; por_que_nao: string;
+    /** Tema incluído pelo portal neste sindicato: por quem, e se dá para retirar. */
+    incluida_por: string; pode_retirar: boolean;
   }[];
 }
 
@@ -88,6 +90,7 @@ export function tesesJuntas(
         conferida_em: t.conferida_em ?? "",
         pode_conferir: t.pode_conferir === true, pode_desfazer: t.pode_desfazer === true,
         por_que_nao: t.por_que_nao ?? "",
+        incluida_por: t.incluida_por ?? "", pode_retirar: t.pode_retirar === true,
       });
       // NA LINHA DE CIMA, "conferida" só se for em TODOS os sindicatos: com
       // um faltando, dizer "Conferida" esconderia justamente o que falta.

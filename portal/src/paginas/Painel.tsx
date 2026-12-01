@@ -2292,6 +2292,11 @@ export function Painel({
           await api.conferirTese(entidade, token, id, "desfazer").catch(() => undefined);
           await api.verTeses(entidade, token).then(setTeses).catch(() => undefined);
         }}
+        retirar={async (t) => {
+          await api.retirarTemaPeloSindicato(entidade, token, t.tribunal, t.id.split("-T")[1] ?? "")
+            .catch(() => undefined);
+          await api.verTeses(entidade, token).then(setTeses).catch(() => undefined);
+        }}
       />
       </div>
 
