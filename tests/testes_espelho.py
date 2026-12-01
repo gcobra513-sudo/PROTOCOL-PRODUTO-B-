@@ -2451,6 +2451,10 @@ def teste_so_o_gestor_da_entidade_confere():
     cliente, ent, raiz = _servidor(entidade)
     _titulo_escaneado(cliente, entidade)
     doc = _fila(cliente, entidade)["pendentes"][0]["id"]
+    # O RÓTULO É O DE QUEM LÊ O DOCUMENTO, não a pergunta feita ao filiado
+    # ("Sentença, se você tiver").
+    checa(all("você" not in d["rotulo"] for d in _fila(cliente, entidade)["pendentes"]),
+          f"a fila do gestor fala com o filiado: {[d['rotulo'] for d in _fila(cliente, entidade)['pendentes']]}")
     base = f"/api/entidade/{entidade}/conferencia"
 
     do_filiado = {"Authorization": f"Bearer {_token(cliente, A, entidade)}"}
