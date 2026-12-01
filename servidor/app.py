@@ -34,6 +34,7 @@ import json
 import logging
 import datetime as dt
 import pathlib
+import ipaddress
 import re
 import threading
 import time
@@ -333,6 +334,13 @@ def _origem_crua(pedido: Request, cfg: Config) -> str:
     # como outro qualquer, e quem pede escolheria a chave.
     if cfg.cabecalho_do_cliente:
         declarado = pedido.headers.get(cfg.cabecalho_do_cliente, "").strip()
+        # SÓ UM ENDEREÇO DE REDE É ORIGEM. Texto qualquer, ou uma lista,
+        # não é o que o proxy escreve — e aceito como chave deixaria quem
+        # pede inventar uma origem nova a cada pedido.
+        try:
+            declarado = str(ipaddress.ip_address(declarado))
+        except ValueError:
+            declarado = ""
         # Sem o cabeçalho, cai no endereço do socket — nunca em "passa".
         return declarado or peer or "desconhecido"
     if peer and peer in cfg.proxies_confiaveis:
@@ -377,6 +385,15 @@ class EsquecerORetratoAoMudar:
     """
 
     _ROTA = re.compile(r"^/api/entidade/([^/]+)/")
+    #: POST QUE SÓ LÊ. Usam POST para o CPF e a pergunta não irem na linha do
+    #: endereço, e não mudam a base. Sem esta lista, uma sessão de escritório
+    #: alternava a pergunta ao Proto com uma leitura e obrigava a conta da
+    #: base inteira em laço (auditoria de 01/12/2026). Rota nova de gravação
+    #: continua avisando sozinha: a lista é do que NÃO grava.
+    _SO_LEEM = re.compile(
+        r"^/api/entidade/[^/]+/"
+        r"(atendimento|escritorio/atendimento|escritorio/documento|"
+        r"identidades/ver)/?$")
 
     def __init__(self, app, retratos) -> None:
         self.app = app
@@ -386,7 +403,7 @@ class EsquecerORetratoAoMudar:
         casou = (self._ROTA.match(scope.get("path", ""))
                  if scope["type"] == "http" and scope.get("method") == "POST"
                  else None)
-        if casou is None:
+        if casou is None or self._SO_LEEM.match(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
 
@@ -1085,9 +1102,13 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """Este CPF é de alguém da base do sindicato — e que não pediu para
         sair? Só para esses existe conta."""
         digitos = validacao.so_digitos(cpf)
+        # A PERGUNTA É SOBRE UM CPF, E É UM CPF QUE SE PEDE AO BANCO. Lia a
+        # base inteira do sindicato (400 MB com 40 mil pessoas) a cada
+        # pedido de rotas ANÔNIMAS — confirmar, entrar, criar —, antes de
+        # qualquer teto (auditoria de 01/12/2026).
         na_base = digitos in ingestao.cpfs_da_base(
             cfg.banco_url if cfg.tem_banco else "", ent.apelido,
-            ent.pasta(cfg.raiz))
+            ent.pasta(cfg.raiz), so=[digitos])
         if not na_base or not cfg.tem_banco:
             return na_base
         try:
@@ -1188,7 +1209,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(401, contas_.CODIGO_NAO_VALE)
         try:
             conta = contas.confirmar(ent.apelido, cpf,
-                                     str(corpo.get("codigo", "")).strip())
+                                     str(corpo.get("codigo", "")).strip(),
+                                     origem=_origem(pedido, cfg))
         except contas_.Excesso as e:
             raise _problema(429, str(e)) from None
         except contas_.Recusa as e:
@@ -1457,18 +1479,42 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         por_marcador = {portao.marcar_cpf(c): n for c, n in nomes.items()}
         return {"esperando": [
             {"id": p.cpf_hash, "nome": por_marcador[p.cpf_hash] or "(sem nome)",
-             "quando": p.quando, "leitura": p.leitura}
+             "quando": p.quando, "leitura": p.leitura,
+             # QUAL pedido é este: volta na decisão, para o "confere" valer
+             # só para o documento que o gestor abriu.
+             "pedido": p.quando}
             for p in esperando if p.cpf_hash in por_marcador
         ]}
+
+    #: (gestor, sindicato, marcador da pessoa) -> o pedido que ele abriu.
+    _identidades_abertas: dict[tuple[str, str, str], str] = {}
 
     @app.post("/api/entidade/{apelido}/identidades/ver")
     def ver_identidade(apelido: str, pedido: Request,
                        corpo: dict = Body(default_factory=dict)) -> Response:
         ent = _gestor_de(apelido, pedido)
-        dele, _ = _pedido_de_identidade(ent, str(corpo.get("id") or ""))
+        visto = str(corpo.get("pedido") or "")
+        if not visto:
+            raise _problema(422, "diga qual pedido quer abrir")
+        marcador = str(corpo.get("id") or "")
+        nao_ha = _problema(404, "este pedido não está mais na fila")
+        dele, pedido_dela = _pedido_de_identidade(ent, marcador)
+        if pedido_dela.quando != visto:
+            raise nao_ha
         documento = cofres.padrao(cfg.raiz).identidade(ent, dele)
-        if documento is None:
-            raise _problema(404, "este pedido não está mais na fila")
+        # DE NOVO, depois de ler: o pedido refeito ENTRE a conferência e a
+        # leitura entregaria o documento novo com a marca do antigo.
+        _, pedido_dela = _pedido_de_identidade(ent, marcador)
+        if documento is None or pedido_dela.quando != visto:
+            raise nao_ha
+        # SÓ DECIDE QUEM ABRIU, E ABRIU ESTE PEDIDO (revisão de 01/12/2026).
+        # A marca do pedido chega ao navegador pela fila, e a fila recarrega
+        # sozinha: sem esta anotação, o gestor que abriu o documento da dona
+        # decidia, um clique depois, o pedido que um intruso pôs no lugar.
+        # Guardado NESTE processo, de propósito: se ele reiniciar, o gestor
+        # abre o documento de novo — falha fechada.
+        _identidades_abertas[
+            (_sessao_de(pedido).cpf_hash, ent.apelido, marcador)] = visto
         _auditar(ent, "ver_identidade",
                  quem_hash=_sessao_de(pedido).cpf_hash,
                  alvo_hash=portao.marcar_cpf(dele))
@@ -1490,23 +1536,38 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 decisao == "nao_confere"
                 and motivo not in contas_.MOTIVOS_DA_RECUSA):
             raise _problema(422, "decisão fora da lista")
+        visto = str(corpo.get("pedido") or "")
+        if not visto:
+            raise _problema(422, "diga qual pedido foi conferido")
         dele, pedido_dela = _pedido_de_identidade(
             ent, str(corpo.get("id") or ""))
         quem = _sessao_de(pedido).cpf_hash
+        if _identidades_abertas.get(
+                (quem, ent.apelido, pedido_dela.cpf_hash)) != visto:
+            raise _problema(
+                409, "abra o documento deste pedido antes de decidir. Se "
+                     "ele mudou depois que você abriu, abra de novo.")
         guarda = cofres.padrao(cfg.raiz)
         with deposito.travada(ent.pasta(cfg.raiz),
                               deposito.TRAVA_DO_APAGAMENTO):
             if decisao == "confere":
-                feito = contas.aceitar_identidade(ent.apelido,
-                                                  pedido_dela.cpf_hash)
+                feito = contas.aceitar_identidade(
+                    ent.apelido, pedido_dela.cpf_hash, visto)
             else:
                 feito = contas.recusar_identidade(
-                    ent.apelido, pedido_dela.cpf_hash, motivo)
+                    ent.apelido, pedido_dela.cpf_hash, motivo, visto)
             # DECIDIDO, O DOCUMENTO SAI: não se guarda RG de quem já foi
-            # conferido, nem de quem foi recusado.
-            guarda.soltar_identidade(ent, dele)
+            # conferido, nem de quem foi recusado. SÓ SE DECIDIU: o pedido
+            # que mudou depois de aberto fica na fila, com o documento
+            # novo, para ser aberto e decidido.
+            if feito:
+                guarda.soltar_identidade(ent, dele)
+                _identidades_abertas.pop(
+                    (quem, ent.apelido, pedido_dela.cpf_hash), None)
         if not feito:
-            raise _problema(404, "este pedido não está mais na fila")
+            raise _problema(
+                404, "este pedido mudou ou saiu da fila depois que você o "
+                     "abriu. Atualize a tela e abra o documento de novo.")
         _auditar(ent, "conferir_identidade" if decisao == "confere"
                  else "recusar_identidade",
                  quem_hash=quem, alvo_hash=portao.marcar_cpf(dele))
@@ -1564,7 +1625,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         try:
             contas.trocar_senha(ent.apelido, cpf,
                                 str(corpo.get("codigo", "")).strip(),
-                                str(corpo.get("senha", "")))
+                                str(corpo.get("senha", "")),
+                                origem=_origem(pedido, cfg))
         except contas_.SenhaFraca as e:
             raise _problema(400, str(e)) from None
         except contas_.Excesso as e:
@@ -2432,8 +2494,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 portao=portao,
             )
         except Exception:  # noqa: BLE001
+            # O MARCADOR COM SEGREDO, nunca o resumo sem chave: o CPF tem um
+            # bilhão de valores, e um SHA-256 puro dele se desfaz em minutos
+            # (auditoria de 01/12/2026) — no log de quem pediu para sumir.
             log.exception("APAGAR falhou ent=%s cpf=%s", ent.apelido,
-                          _hash_curto(cpf))
+                          marcador[:12])
             raise _problema(
                 500,
                 "não conseguimos concluir o apagamento. Nada foi apagado "
@@ -2441,7 +2506,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "e repita",
             ) from None
         log.info("apagado a pedido ent=%s cpf=%s vestigios=%d",
-                 ent.apelido, _hash_curto(cpf), len(saida["vestigios"]))
+                 ent.apelido, marcador[:12], len(saida["vestigios"]))
         return saida
 
     # ------------------------------------ a porta de entrada do sindicato
@@ -2501,7 +2566,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             ) from None
 
         try:
-            plano = ingestao.plano_do_portao(ent.pasta(cfg.raiz), ficam)
+            plano = ingestao.plano_do_portao(
+                ent.pasta(cfg.raiz), ficam,
+                conta_de=ingestao.contas_verificadas(
+                    cfg.raiz, ent.apelido, portao.marcar_cpf))
         except ingestao.IngestaoRecusada as e:
             log.error("PLANILHA recusada ent=%s: %s", ent.apelido, e)
             raise _problema(
@@ -3415,6 +3483,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                     rol.carregar_gestores(pasta).por_cpf.values()))
                 onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=parceiros"
                         if cfg.portal else "o portal, em Escritórios parceiros")
+                # UM AVISO POR DIA, por escritório e tese: a segunda proposta
+                # do mesmo dia aparece na tela do gestor sem novo e-mail.
+                if chamadas.propostas_no_dia(pasta, dele.id, c.referencia,
+                                             chamadas._hoje()) > 1:
+                    destinos = []
                 for destino in destinos:
                     _despachar(lambda d=destino: correio.enviar_mensagem(
                         d, f"{ent.nome}: proposta de inscrição a liberar",

@@ -3112,6 +3112,78 @@ def teste_quem_e_novo_na_planilha_ja_consegue_entrar():
     print("  ok     novo na planilha confirmada recebe código; prévia não abre")
 
 
+def teste_a_planilha_nao_abre_outra_porta_para_quem_tem_conta_verificada():
+    """AUDITORIA DE 01/12/2026. "Já tem destino" olhava só os dois róis. Quem
+    criou a própria conta e a verificou pelo DOCUMENTO não tem linha em rol
+    nenhum — então a planilha o tratava como novo, gravava o e-mail que o
+    gestor escreveu e o código de acesso daquele CPF passava a ir para lá.
+    Quem lesse a caixa entrava como a pessoa, sem a senha dela.
+
+    Conta verificada é destino. E-mail diferente do da conta é TROCA: fica
+    pedida, espera quem opera, e a dona é avisada no e-mail que ela escolheu.
+    """
+    from servidor import trocas
+
+    entidade = "demo-liga-9"
+    cliente, ent, raiz = _servidor(entidade)
+    pasta = ent.pasta(raiz)
+    contas = cliente.app.state.contas
+    codigo = contas.pedir(entidade, C_PLAN, "dona@exemplo.invalid",
+                          "cavalo-azul-2026", origem="teste")
+    contas.confirmar(entidade, C_PLAN, codigo)
+    contas.verificar(entidade, C_PLAN, como="documento")
+
+    corpo = _planilha([
+        (C_PLAN, "DONA DA CONTA (CADASTRO DE EXEMPLO)", INVASOR),
+    ])
+    previa = _enviar_planilha(cliente, entidade, corpo).json()
+    checa(((previa.get("acesso") or {}).get("novos"),
+           (previa.get("acesso") or {}).get("trocas_aguardando")) == (0, 1),
+          f"a prévia trata como novo quem tem conta verificada: "
+          f"{previa.get('acesso')}")
+    feito = _confirmar_planilha(cliente, entidade, corpo)
+    checa((feito["acesso"]["novos"], feito["acesso"]["trocas_aguardando"])
+          == (0, 1),
+          f"quem tem conta verificada entrou como novo: {feito['acesso']}")
+    checa(_destino_do_codigo(cliente, raiz, entidade, C_PLAN) is None,
+          "A PLANILHA ABRIU UMA SEGUNDA PORTA: o código de quem tem conta "
+          "verificada passou a ir para o e-mail que o gestor escreveu")
+    pedido = trocas.estado(pasta).pendentes.get(C_PLAN) or {}
+    checa((pedido.get("de"), pedido.get("para"))
+          == ("dona@exemplo.invalid", INVASOR),
+          f"o pedido não diz de onde para onde: {pedido}")
+
+    # O MESMO e-mail da conta não é troca: é a mesma prova, e entra.
+    entidade = "demo-liga-10"
+    cliente, ent, raiz = _servidor(entidade)
+    contas = cliente.app.state.contas
+    codigo = contas.pedir(entidade, C_PLAN, "dona@exemplo.invalid",
+                          "cavalo-azul-2026", origem="teste")
+    contas.confirmar(entidade, C_PLAN, codigo)
+    contas.verificar(entidade, C_PLAN, como="documento")
+    feito = _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "DONA DA CONTA (CADASTRO DE EXEMPLO)",
+         "dona@exemplo.invalid")]))
+    checa((feito["acesso"]["novos"], feito["acesso"]["trocas_aguardando"])
+          == (1, 0), f"o mesmo e-mail da conta virou troca: {feito['acesso']}")
+
+    # E a conta NÃO verificada não segura o CPF de ninguém: a regra da casa.
+    entidade = "demo-liga-11"
+    cliente, ent, raiz = _servidor(entidade)
+    contas = cliente.app.state.contas
+    codigo = contas.pedir(entidade, C_PLAN, INVASOR, "cavalo-azul-2026",
+                          origem="teste")
+    contas.confirmar(entidade, C_PLAN, codigo)
+    feito = _confirmar_planilha(cliente, entidade, _planilha([
+        (C_PLAN, "A DONA DE VERDADE (CADASTRO DE EXEMPLO)",
+         "dona@exemplo.invalid")]))
+    checa((feito["acesso"]["novos"], feito["acesso"]["trocas_aguardando"])
+          == (1, 0),
+          f"conta NÃO verificada segurou o CPF contra o sindicato: "
+          f"{feito['acesso']}")
+    print("  ok     conta verificada é destino: a planilha não abre outra porta")
+
+
 def teste_a_planilha_nao_troca_o_email_de_quem_ja_entra():
     """A TRAVA, e a razão de ela existir.
 
@@ -6392,6 +6464,7 @@ TESTES = [
     teste_a_auditoria_tambem_respeita_a_politica,
     teste_quem_e_novo_na_planilha_ja_consegue_entrar,
     teste_a_planilha_nao_troca_o_email_de_quem_ja_entra,
+    teste_a_planilha_nao_abre_outra_porta_para_quem_tem_conta_verificada,
     teste_sumir_da_planilha_e_voltar_nao_contorna_a_trava,
     teste_troca_aprovada_vale_e_recusada_nao_volta,
     teste_divergencia_e_email_torto_nao_entram_no_acesso,

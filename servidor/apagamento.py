@@ -35,6 +35,7 @@ Spec: `docs/superpowers/specs/2026-11-02-apagamento-a-pedido-design.md`
 from __future__ import annotations
 
 import contextlib
+import json
 import pathlib
 
 from . import (acervo, banco, chamadas, conferencia, contas, deposito, escritorios, fichas, rol,
@@ -152,6 +153,7 @@ def vestigios(url: str, ent: Entidade, raiz: pathlib.Path, cpf: str, *,
                 f"diário: envio {registro.get('protocolo', '?')} com "
                 f"conteúdo ({marca})"
             )
+    achados += [f"{v} ({marca})" for v in vestigios_do_diario(pasta, digitos)]
 
     # O ROL PELA PRESENÇA DO CPF NA LINHA, não por `email_de`.
     #
@@ -272,6 +274,31 @@ def _arquivos_de_texto(pasta: pathlib.Path, raiz: pathlib.Path):
                 yield caminho
         except OSError:
             continue
+
+
+def vestigios_do_diario(pasta: pathlib.Path, cpf: str) -> list[str]:
+    """As linhas do diário que NÃO SE CONSEGUE LER e trazem este CPF.
+
+    A leitura estruturada não as enxerga (viram `{"_ilegivel": n}`), e o
+    diário fica fora da varredura de bytes porque já foi nomeado. As duas
+    coisas juntas faziam a medição devolver "nada sobrou" com o CPF, o nome
+    e o e-mail da pessoa numa linha truncada (auditoria de 01/12/2026)."""
+    digitos = validacao.so_digitos(cpf)
+    caminho = pasta / deposito.DIARIO
+    if not caminho.is_file():
+        return []
+    achados = []
+    for numero, bruta in enumerate(
+            caminho.read_text(encoding="utf-8").split("\n"), start=1):
+        if not bruta.strip():
+            continue
+        try:
+            json.loads(bruta)
+        except json.JSONDecodeError:
+            if deposito.cpf_na_linha_crua(bruta, digitos):
+                achados.append(
+                    f"diário: linha {numero} ilegível com dado da pessoa")
+    return achados
 
 
 def _procurar(caminho: pathlib.Path, digitos: str, email: str) -> str:

@@ -90,7 +90,20 @@ TROCAS_POR_CPF_HORA = 3
 #: Códigos ERRADOS por CPF por hora, somando todos os pedidos. Cinco erradas
 #: matam UM código; sem este teto bastava pedir outro, e seis dígitos são um
 #: milhão de possibilidades, não mais.
+#: DE UM MESMO ENDEREÇO: a tranca é de quem errou, como na senha. Somando os
+#: de todos, um terceiro que soubesse o CPF trancava o dono (auditoria de
+#: 01/12/2026).
 ERRADAS_POR_CPF_HORA = 15
+#: O teto de todos os endereços juntos, para quem troca de endereço a cada
+#: chute: sessenta num milhão por hora. Botão, não medição.
+ERRADAS_POR_CPF_HORA_DE_TODOS = 60
+#: Erradas que UM pedido aguenta somando todos os endereços; cada endereço
+#: tem as suas `TENTATIVAS_DO_CODIGO`.
+TENTATIVAS_DO_CODIGO_DE_TODOS = 20
+#: Pedidos de troca de senha por CPF por hora, de todos os endereços. O de
+#: um endereço só é `TROCAS_POR_CPF_HORA`: três pedidos de um terceiro não
+#: podem calar o "esqueci a senha" do dono.
+TROCAS_POR_CPF_HORA_DE_TODOS = 12
 
 #: As provas que tornam uma conta verificada. Lista fechada.
 PROVAS = ("email_do_sindicato", "documento")
@@ -326,6 +339,24 @@ def ha_pelo_marcador(raiz: pathlib.Path, entidade: str, cpf_hash: str) -> bool:
     return False
 
 
+def emails_verificados(raiz: pathlib.Path, entidade: str) -> dict[str, str]:
+    """`{marcador do CPF: e-mail}` das contas VERIFICADAS deste sindicato.
+
+    É A PERGUNTA DA PLANILHA: quem já tem conta verificada tem destino, e o
+    e-mail que o gestor escreve não pode abrir outra porta para o mesmo CPF
+    (auditoria de 01/12/2026). Como `ha_pelo_marcador`, não precisa do
+    segredo e não cria o arquivo. Só as verificadas: a que não é não segura
+    o CPF de ninguém.
+    """
+    caminho = pathlib.Path(raiz) / ARQUIVO
+    if not caminho.is_file():
+        return {}
+    with _abrir(caminho) as cx:
+        return dict(cx.execute(
+            "SELECT cpf_hash, email FROM contas WHERE entidade = ? AND "
+            "verificada = 1", (entidade,)).fetchall())
+
+
 def esquecer_pelo_marcador(raiz: pathlib.Path, entidade: str,
                            cpf_hash: str) -> int:
     """Apaga a conta e os pedidos deste marcador. Para o apagamento a
@@ -411,6 +442,19 @@ class Contas:
             raise Recusa("E-mail inválido.")
         conferir_senha(senha, cpf=cpf, email=email)
         codigo = self._codigo()
+        # A ORIGEM É CONTADA PRIMEIRO, numa transação curta só dela — antes
+        # do `scrypt`. Recusar a conta verificada antes de contar fazia dela
+        # a única resposta que não gastava a cota; e embaralhar antes de
+        # contar fazia quem já estourou o teto continuar custando 32 MiB e
+        # um décimo de segundo por pedido recusado (auditoria de 01/12/2026).
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            try:
+                self._contar_origem(cx, origem)
+            except Excesso:
+                cx.execute("ROLLBACK")
+                raise
+            cx.execute("COMMIT")
         # FORA DA TRANSAÇÃO: o `scrypt` leva ~0,1 s, e segurá-lo com a trava
         # de escrita deixava dez pedidos anônimos por segundo pararem todas
         # as contas. E ANTES de saber se há conta verificada: o pedido custa
@@ -418,14 +462,6 @@ class Contas:
         embaralhada = _embaralhar(senha)
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
-            try:
-                # A ORIGEM É CONTADA PRIMEIRO. Recusar a conta verificada
-                # antes de contar fazia dela a única resposta que não
-                # gastava a cota — uma consulta de "quem tem conta", sem fim.
-                self._contar_origem(cx, origem)
-            except Excesso:
-                cx.execute("ROLLBACK")
-                raise
             ja = cx.execute("SELECT verificada FROM contas WHERE entidade = ? "
                             "AND cpf_hash = ?", (entidade, chave)).fetchone()
             if ja and ja[0]:
@@ -439,6 +475,7 @@ class Contas:
                 (entidade, chave, "criar", email, embaralhada,
                  marcar_com(self._segredo, "codigo|" + codigo),
                  self._iso(MINUTOS_DO_CODIGO)))
+            self._pedido_novo(cx, entidade, chave, "criar")
             cx.execute("COMMIT")
         return codigo
 
@@ -451,16 +488,22 @@ class Contas:
                        (entidade, self._cpf(cpf)))
 
     def _conferir_codigo(self, cx, entidade: str, chave: str, para: str,
-                         codigo: str, *, gastar: bool):
+                         codigo: str, *, gastar: bool, origem: str = ""):
         """A linha do pedido, se o código vale; senão levanta.
 
-        O pedido morre na 5ª errada. As erradas TAMBÉM somam por CPF, entre
-        pedidos: matar o código não zera a conta de quem está chutando.
+        CADA ENDEREÇO TEM AS SUAS CINCO, e as suas quinze por hora entre
+        pedidos: matar o código não zera a conta de quem está chutando, e a
+        conta de quem chuta não tranca o dono. Para quem troca de endereço a
+        cada chute há o teto de todos — do pedido e da hora.
         `gastar=False` confere sem consumir — para quem ainda vai conferir
         outra coisa antes de usar o código.
         """
         por_cpf = f"{entidade}|{chave}"
-        if self._quantos(cx, "codigo", por_cpf, 60) >= ERRADAS_POR_CPF_HORA:
+        daqui = f"{por_cpf}|{self._origem(origem)}"
+        neste = f"{entidade}|{chave}|{para}|{self._origem(origem)}"
+        if (self._quantos(cx, "codigo", daqui, 60) >= ERRADAS_POR_CPF_HORA
+                or self._quantos(cx, "codigo", por_cpf, 60)
+                >= ERRADAS_POR_CPF_HORA_DE_TODOS):
             raise Excesso("Códigos errados demais. Tente de novo mais tarde.")
         linha = cx.execute(
             "SELECT email, senha, codigo_hash, expira_em, tentativas "
@@ -468,9 +511,14 @@ class Contas:
             (entidade, chave, para)).fetchone()
         onde = (entidade, chave, para)
         if linha is None or linha[3] < self._iso() \
-                or linha[4] >= TENTATIVAS_DO_CODIGO:
+                or linha[4] >= TENTATIVAS_DO_CODIGO_DE_TODOS:
             cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
                        "cpf_hash = ? AND para = ?", onde)
+            raise Recusa(CODIGO_NAO_VALE)
+        # Decidido ANTES de comparar: quem gastou as suas cinco não ganha a
+        # sexta nem acertando. O pedido continua vivo para os outros.
+        if self._quantos(cx, "tentativa", neste,
+                         MINUTOS_DO_CODIGO) >= TENTATIVAS_DO_CODIGO:
             raise Recusa(CODIGO_NAO_VALE)
         certo = hmac.compare_digest(
             linha[2], marcar_com(self._segredo, "codigo|" + (codigo or "")))
@@ -478,20 +526,31 @@ class Contas:
             cx.execute("UPDATE pedidos SET tentativas = tentativas + 1 WHERE "
                        "entidade = ? AND cpf_hash = ? AND para = ?", onde)
             self._contar(cx, "codigo", por_cpf)
+            self._contar(cx, "codigo", daqui)
+            self._contar(cx, "tentativa", neste)
             raise Recusa(CODIGO_NAO_VALE)
         if gastar:
             cx.execute("DELETE FROM pedidos WHERE entidade = ? AND "
                        "cpf_hash = ? AND para = ?", onde)
         return linha
 
-    def confirmar(self, entidade: str, cpf: str, codigo: str) -> Conta:
+    def _pedido_novo(self, cx, entidade: str, chave: str, para: str) -> None:
+        """As cinco de cada endereço são DESTE pedido: pedido novo, conta
+        nova. O que impede pedir e chutar sem parar são as quinze por hora
+        do endereço e os tetos de quem pede."""
+        cx.execute("DELETE FROM contagens WHERE tipo = 'tentativa' AND "
+                   "chave LIKE ?", (f"{entidade}|{chave}|{para}|%",))
+
+    def confirmar(self, entidade: str, cpf: str, codigo: str, *,
+                  origem: str = "") -> Conta:
         """Segundo tempo: o código prova que o e-mail é de quem pediu."""
         chave = self._cpf(cpf)
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
             try:
                 email, senha, *_ = self._conferir_codigo(
-                    cx, entidade, chave, "criar", codigo, gastar=True)
+                    cx, entidade, chave, "criar", codigo, gastar=True,
+                    origem=origem)
             except Recusa:
                 cx.execute("COMMIT")      # a tentativa errada fica contada
                 raise
@@ -633,18 +692,25 @@ class Contas:
                 "ORDER BY quando", (entidade,)).fetchall()
         return [self._identidade(l) for l in linhas]
 
+    # A DECISÃO É SOBRE O PEDIDO QUE FOI VISTO (`visto` é o `quando` dele,
+    # devolvido na fila). O pedido é chaveado pelo CPF, e quem troca a conta
+    # e manda outro documento cria um pedido NOVO na mesma chave: sem dizer
+    # qual foi visto, o "confere" dado ao documento verdadeiro verificava a
+    # conta de quem o trocou depois (auditoria de 01/12/2026).
+
     def recusar_identidade(self, entidade: str, cpf_hash: str,
-                           motivo: str) -> bool:
+                           motivo: str, visto: str) -> bool:
         if motivo not in MOTIVOS_DA_RECUSA:
             raise ValueError(f"motivo desconhecido: {motivo!r}")
         with self._conectar() as cx:
             return bool(cx.execute(
                 "UPDATE identidades SET situacao = 'recusada', motivo = ? "
                 "WHERE entidade = ? AND cpf_hash = ? AND "
-                "situacao = 'esperando'",
-                (motivo, entidade, cpf_hash)).rowcount)
+                "situacao = 'esperando' AND quando = ?",
+                (motivo, entidade, cpf_hash, visto)).rowcount)
 
-    def aceitar_identidade(self, entidade: str, cpf_hash: str) -> bool:
+    def aceitar_identidade(self, entidade: str, cpf_hash: str,
+                           visto: str) -> bool:
         """O "confere" de quem olhou o documento. Verifica a conta que
         PEDIU (a do mesmo e-mail), no mesmo comando — uma conta trocada
         entre o pedido e o clique não sai verificada no lugar dela."""
@@ -652,8 +718,8 @@ class Contas:
             cx.execute("BEGIN IMMEDIATE")
             pedido = cx.execute(
                 "SELECT email FROM identidades WHERE entidade = ? AND "
-                "cpf_hash = ? AND situacao = 'esperando'",
-                (entidade, cpf_hash)).fetchone()
+                "cpf_hash = ? AND situacao = 'esperando' AND quando = ?",
+                (entidade, cpf_hash, visto)).fetchone()
             feito = 0
             if pedido is not None:
                 feito = cx.execute(
@@ -764,11 +830,17 @@ class Contas:
                 raise
             linha = cx.execute("SELECT email FROM contas WHERE entidade = ? "
                                "AND cpf_hash = ?", (entidade, chave)).fetchone()
-            if linha and self._quantos(cx, "troca", por_cpf,
-                                       60) >= TROCAS_POR_CPF_HORA:
+            daqui = f"{por_cpf}|{self._origem(origem)}"
+            if linha and (
+                    self._quantos(cx, "troca", daqui, 60)
+                    >= TROCAS_POR_CPF_HORA
+                    or self._quantos(cx, "troca", por_cpf, 60)
+                    >= TROCAS_POR_CPF_HORA_DE_TODOS):
                 linha = None           # em silêncio: não é máquina de e-mail
             if linha:
                 self._contar(cx, "troca", por_cpf)
+                self._contar(cx, "troca", daqui)
+                self._pedido_novo(cx, entidade, chave, "trocar")
                 cx.execute(
                     "INSERT OR REPLACE INTO pedidos VALUES (?,?,?,?,?,?,?,0)",
                     (entidade, chave, "trocar", linha[0], "",
@@ -778,7 +850,7 @@ class Contas:
         return (linha[0], codigo) if linha else None
 
     def trocar_senha(self, entidade: str, cpf: str, codigo: str,
-                     nova: str) -> None:
+                     nova: str, *, origem: str = "") -> None:
         chave = self._cpf(cpf)
         with self._conectar() as cx:
             cx.execute("BEGIN IMMEDIATE")
@@ -788,7 +860,8 @@ class Contas:
                 #    antes, respondia diferente a quem chutasse o e-mail
                 #    certo — sem código nenhum.
                 pedido = self._conferir_codigo(
-                    cx, entidade, chave, "trocar", codigo, gastar=False)
+                    cx, entidade, chave, "trocar", codigo, gastar=False,
+                    origem=origem)
             except Recusa:
                 cx.execute("COMMIT")
                 raise
@@ -809,7 +882,7 @@ class Contas:
             cx.execute("BEGIN IMMEDIATE")
             try:
                 self._conferir_codigo(cx, entidade, chave, "trocar", codigo,
-                                      gastar=True)
+                                      gastar=True, origem=origem)
             except Recusa:
                 cx.execute("COMMIT")
                 raise

@@ -68,6 +68,12 @@ def teste(f):
     return rodar
 
 
+def _visto(c, marca) -> str:
+    """O pedido que está na fila agora — é o que quem decide diz ter visto."""
+    p = c.identidade_pelo_marcador(ENT, marca)
+    return p.quando if p else "nenhum"
+
+
 def recusa(tipo, acao, msg):
     try:
         acao()
@@ -356,20 +362,20 @@ def o_pedido_de_verificacao_por_documento(c, raiz):
     checa([x.cpf_hash for x in c.identidades_esperando(ENT)] == [marca]
           and c.identidades_esperando("sind-b") == [], "a fila é do sindicato")
     # RECUSAR: sai da fila, a pessoa fica sabendo por quê, e pode mandar outro.
-    recusa(ValueError, lambda: c.recusar_identidade(ENT, marca, "porque sim"),
+    recusa(ValueError, lambda: c.recusar_identidade(ENT, marca, "porque sim", _visto(c, marca)),
            "motivo fora da lista fechada")
-    checa(c.recusar_identidade(ENT, marca, "ilegivel") is True, "recusar")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel", _visto(c, marca)) is True, "recusar")
     p = c.identidade_pelo_marcador(ENT, marca)
     checa(p.situacao == "recusada" and p.motivo == "ilegivel"
           and c.identidades_esperando(ENT) == [], f"recusada: {p}")
-    checa(c.recusar_identidade(ENT, marca, "ilegivel") is False, "recusar duas vezes")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel", _visto(c, marca)) is False, "recusar duas vezes")
     c.pedir_identidade(ENT, A, {})
     checa(c.identidade_pelo_marcador(ENT, marca).situacao == "esperando", "mandou outro")
     # ACEITAR: verifica a conta DAQUELE e-mail, e o pedido some.
-    checa(c.aceitar_identidade(ENT, marca) is True, "aceitar")
+    checa(c.aceitar_identidade(ENT, marca, _visto(c, marca)) is True, "aceitar")
     checa(c.de(ENT, A).verificada and c.de(ENT, A).como_verificou == "documento"
           and c.identidade_pelo_marcador(ENT, marca) is None, f"verificada: {c.de(ENT, A)}")
-    checa(c.aceitar_identidade(ENT, marca) is False, "aceitar sem pedido")
+    checa(c.aceitar_identidade(ENT, marca, _visto(c, marca)) is False, "aceitar sem pedido")
     recusa(contas.Recusa, lambda: c.pedir_identidade(ENT, A, {}),
            "conta já verificada pediu verificação")
     # O INTRUSO pede; a dona assume o CPF com outro e-mail; o gestor clica
@@ -379,7 +385,7 @@ def o_pedido_de_verificacao_por_documento(c, raiz):
     criar(c, cpf=B, email="bia@exemplo.invalid")
     checa(c.identidade_pelo_marcador(ENT, c.marcador(B)) is None,
           "o pedido do intruso sobreviveu à troca da conta")
-    checa(c.aceitar_identidade(ENT, c.marcador(B)) is False
+    checa(c.aceitar_identidade(ENT, c.marcador(B), _visto(c, c.marcador(B))) is False
           and not c.de(ENT, B).verificada, "a dona saiu verificada pelo documento do intruso")
     # E o apagamento leva o pedido.
     c.pedir_identidade(ENT, B, {})
@@ -556,10 +562,85 @@ def o_esqueci_nao_e_maquina_de_mandar_email(c, raiz):
     """A4. Sem teto por CPF, "esqueci a senha" mandava e-mail para a caixa
     da pessoa quantas vezes um terceiro quisesse."""
     criar(c)
-    enviados = sum(1 for i in range(contas.TROCAS_POR_CPF_HORA + 3)
-                   if c.pedir_troca_de_senha(ENT, A, origem=f"o{i}") is not None)
-    checa(enviados == contas.TROCAS_POR_CPF_HORA,
-          f"saíram {enviados} códigos de troca; o teto é {contas.TROCAS_POR_CPF_HORA}")
+    daqui = sum(1 for _ in range(contas.TROCAS_POR_CPF_HORA + 3)
+                if c.pedir_troca_de_senha(ENT, A, origem="um-so") is not None)
+    checa(daqui == contas.TROCAS_POR_CPF_HORA,
+          f"saíram {daqui} códigos de troca de um endereço só; o teto é "
+          f"{contas.TROCAS_POR_CPF_HORA}")
+    # Trocando de endereço a cada pedido, o teto é o de todos.
+    for i in range(contas.TROCAS_POR_CPF_HORA_DE_TODOS + 3):
+        if c.pedir_troca_de_senha(ENT, A, origem=f"o{i}") is not None:
+            daqui += 1
+    checa(daqui == contas.TROCAS_POR_CPF_HORA_DE_TODOS,
+          f"saíram {daqui} códigos de troca; o teto de todos é "
+          f"{contas.TROCAS_POR_CPF_HORA_DE_TODOS}")
+
+
+@teste
+def o_esqueci_de_um_terceiro_nao_cala_o_do_dono(c, raiz):
+    """AUDITORIA DE 01/12/2026. O teto de trocas era por CPF, de qualquer
+    endereço: três pedidos de um terceiro e o dono ficava uma hora sem
+    conseguir o código para trocar a própria senha — em silêncio."""
+    criar(c)
+    for _ in range(contas.TROCAS_POR_CPF_HORA + 2):
+        c.pedir_troca_de_senha(ENT, A, origem="terceiro")
+    checa(c.pedir_troca_de_senha(ENT, A, origem="dono") is not None,
+          "os pedidos de um terceiro calaram o esqueci-a-senha do dono")
+
+
+@teste
+def as_erradas_de_um_terceiro_nao_trancam_o_codigo_do_dono(c, raiz):
+    """AUDITORIA DE 01/12/2026. As erradas somavam por CPF e matavam o
+    pedido na quinta, de qualquer endereço. Quem soubesse o CPF errava
+    cinco vezes e o código que o dono acabou de receber não valia mais;
+    quinze, e nenhum valia por uma hora."""
+    codigo = c.pedir(ENT, A, "ana@exemplo.invalid", BOA, origem="dono")
+    errado = "000000" if codigo != "000000" else "111111"
+    for _ in range(contas.TENTATIVAS_DO_CODIGO + 2):
+        recusa(contas.Recusa,
+               lambda: c.confirmar(ENT, A, errado, origem="terceiro"), "")
+    try:
+        c.confirmar(ENT, A, codigo, origem="dono")
+    except contas.Recusa as e:
+        checa(False, f"cinco erradas de um terceiro mataram o código: {e}")
+    # Quinze na hora, de um endereço: param AQUELE endereço.
+    _, troca = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    errado = "000000" if troca != "000000" else "111111"
+    # (cinco por pedido; o terceiro pede outro e segue errando)
+    for _ in range(3):
+        for _ in range(contas.TENTATIVAS_DO_CODIGO):
+            recusa(contas.Recusa, lambda: c.trocar_senha(
+                ENT, A, errado, "senha do atacante 1", origem="terceiro"), "")
+        _, troca = c.pedir_troca_de_senha(ENT, A, origem="terceiro")
+        errado = "000000" if troca != "000000" else "111111"
+    try:
+        c.trocar_senha(ENT, A, troca, "frase nova do dono", origem="dono")
+    except contas.Recusa as e:
+        checa(False, f"as erradas de um terceiro trancaram o dono: {e}")
+    # E quem errou não entra nem com o código certo.
+    _, outra = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    recusa(contas.Recusa, lambda: c.trocar_senha(
+        ENT, A, outra, "senha do atacante 2", origem="terceiro"),
+        "quem errou quinze vezes trocou a senha em seguida")
+
+
+@teste
+def muitos_enderecos_chutando_matam_o_codigo(c, raiz):
+    """O outro lado: cinco por endereço não pode virar chute sem fim para
+    quem tem muitos endereços. O pedido morre pelo teto de todos."""
+    criar(c)
+    _, troca = c.pedir_troca_de_senha(ENT, A, origem="dono")
+    errado = "000000" if troca != "000000" else "111111"
+    aceitas = 0
+    for i in range(contas.TENTATIVAS_DO_CODIGO_DE_TODOS + 10):
+        try:
+            c.trocar_senha(ENT, A, errado, "senha do atacante 3",
+                           origem=f"bot{i}")
+        except contas.Recusa:
+            aceitas += 1
+    recusa(contas.Recusa, lambda: c.trocar_senha(
+        ENT, A, troca, "frase nova do dono", origem="dono"),
+        "o código sobreviveu a chutes de muitos endereços")
 
 
 @teste
@@ -613,6 +694,33 @@ def so_o_pedido_e_esquecido_nunca_a_conta(c, raiz):
     c.esquecer_pedido(ENT, A)
     checa(c.de(ENT, A) is not None and c.entrar(ENT, A, BOA, origem="o1").email,
           "esquecer o pedido levou a conta junto")
+
+
+@teste
+def o_teto_por_origem_vem_antes_do_embaralhamento(c, _raiz):
+    """Auditoria de 01/12/2026. `pedir` embaralhava a senha (scrypt: 32 MiB
+    e um décimo de segundo) e só depois conferia o teto por origem: quem já
+    tinha estourado o teto continuava fazendo o servidor pagar um scrypt
+    inteiro a cada pedido recusado."""
+    feitos = []
+    original = contas._embaralhar
+    contas._embaralhar = lambda senha, sal=None: (feitos.append(1), original(senha, sal))[1]
+    try:
+        for n in range(contas.PEDIDOS_POR_ORIGEM_HORA):
+            c.pedir(ENT, (A, B)[n % 2], f"p{n}@exemplo.invalid", "frase longa de teste", origem="203.0.113.9")
+        antes = len(feitos)
+        for n in range(5):
+            try:
+                c.pedir(ENT, A, "x@exemplo.invalid", "frase longa de teste", origem="203.0.113.9")
+                checa(False, "passou do teto por origem")
+            except contas.Excesso:
+                pass
+        checa(len(feitos) == antes, f"PEDIDO RECUSADO PELO TETO PAGOU O SCRYPT: {len(feitos) - antes} vez(es)")
+        # Outra origem continua sendo atendida — e paga o embaralhamento dela.
+        c.pedir(ENT, A, "y@exemplo.invalid", "frase longa de teste", origem="198.51.100.4")
+        checa(len(feitos) == antes + 1, "o pedido legítimo deixou de embaralhar a senha")
+    finally:
+        contas._embaralhar = original
 
 
 def main() -> int:

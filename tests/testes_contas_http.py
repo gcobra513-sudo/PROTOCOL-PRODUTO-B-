@@ -310,15 +310,15 @@ def a_verificacao_por_documento_de_ponta_a_ponta():
           and SEM_EMAIL not in json.dumps(item) and item["id"],
           f"o item da fila: {item}")
     ver = cliente.post(f"/api/entidade/{entidade}/identidades/ver",
-                       headers=g, json={"id": item["id"]})
+                       headers=g, json={"id": item["id"], "pedido": item["pedido"]})
     checa(ver.status_code == 200 and ver.content == doc
           and ver.headers["content-type"] == "application/pdf",
           f"o gestor não abriu o documento: {ver.status_code}")
     checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                       json={"id": item["id"], "decisao": "talvez"}).status_code == 422,
+                       json={"id": item["id"], "decisao": "talvez", "pedido": item["pedido"]}).status_code == 422,
           "decisão fora da lista")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                     json={"id": item["id"], "decisao": "confere"})
+                     json={"id": item["id"], "decisao": "confere", "pedido": item["pedido"]})
     checa(r.status_code == 200 and r.json().get("verificada") is True,
           f"confere: {r.status_code} {r.text[:200]}")
 
@@ -351,12 +351,14 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
                        headers=g).json()["esperando"][0]
     checa(item["leitura"] == {"cpf": "nao_achado", "nome": "nao_achado"},
           f"leitura: {item['leitura']}")
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": item["id"], "pedido": item["pedido"]})
     checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                       json={"id": item["id"], "decisao": "nao_confere",
+                       json={"id": item["id"], "decisao": "nao_confere", "pedido": item["pedido"],
                              "motivo": "texto livre sobre a pessoa"}).status_code == 422,
           "motivo fora da lista fechada")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                     json={"id": item["id"], "decisao": "nao_confere",
+                     json={"id": item["id"], "decisao": "nao_confere", "pedido": item["pedido"],
                            "motivo": "ilegivel"})
     checa(r.status_code == 200 and r.json().get("verificada") is False,
           f"recusa: {r.status_code} {r.text[:200]}")
@@ -379,6 +381,10 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
     id_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
                headers=g).json()["esperando"]
                if i["nome"].startswith("COM EMAIL")][0]["id"]
+    pedido_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
+                   headers=g).json()["esperando"] if i["nome"].startswith("COM EMAIL")][0]["pedido"]
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": id_dele, "pedido": pedido_dele})
     te._confirmar_planilha(cliente, entidade, te._planilha([
         (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", ""),
         (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
@@ -387,7 +393,7 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
     _, cd = criar(cliente, entidade, COM_EMAIL, "dona@exemplo.invalid")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir",
                      headers=_gestor(cliente, entidade),
-                     json={"id": id_dele, "decisao": "confere"})
+                     json={"id": id_dele, "decisao": "confere", "pedido": pedido_dele})
     estado = cliente.get("/api/conta/estado", headers=H(cd.json()["token"])).json()
     checa(r.status_code == 404 and estado.get("verificada") is False,
           f"o documento do intruso verificou a dona: {r.status_code} {estado}")
@@ -934,6 +940,161 @@ def a_lembranca_nao_sobra_para_o_proximo_do_aparelho():
               "A LEMBRANÇA RENOVADA A CADA USO NÃO TEM FIM")
     finally:
         acesso._agora = original
+
+
+# ------------------------------------------- auditoria de 01/12/2026
+
+@teste
+def saber_se_um_cpf_e_da_base_nao_le_a_base_inteira():
+    """Auditoria de 01/12/2026 (média). `/api/conta/confirmar` é anônima e,
+    antes de qualquer teto, lia a base INTEIRA do sindicato só para saber se
+    um CPF estava nela: 400 MB por pedido com 40 mil pessoas, numa máquina
+    de 1 GB. A pergunta é sobre UM CPF, e é isso que se pede ao banco."""
+    from servidor import banco
+
+    cliente, entidade, _ = sindicato()
+    pedidos = []
+    original = banco.base
+    banco.base = lambda url, ent, cpfs=None: (pedidos.append(cpfs), original(url, ent, cpfs))[1]
+    try:
+        cliente.post("/api/conta/confirmar", json={"entidade": entidade, "cpf": COM_EMAIL, "codigo": "000000"})
+        cliente.post("/api/conta/entrar", json={"entidade": entidade, "cpf": COM_EMAIL, "senha": "qualquer uma"})
+        criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    finally:
+        banco.base = original
+    checa(pedidos and all(c is not None and len(list(c)) == 1 for c in pedidos),
+          f"ROTA ANÔNIMA LEU A BASE INTEIRA: {[None if c is None else len(list(c)) for c in pedidos]}")
+    # E a resposta continua certa: quem é da base cria conta, quem não é não.
+    _, c = criar(cliente, entidade, SEM_EMAIL, "sem@exemplo.invalid")
+    checa(c is not None and c.status_code == 200, "quem é da base deixou de conseguir criar conta")
+    r = cliente.post("/api/conta/criar", json={"entidade": entidade, "cpf": DE_FORA, "email": "x@exemplo.invalid", "senha": BOA})
+    checa("codigo_do_ensaio" not in r.json(), "quem não é da base recebeu código")
+
+
+@teste
+def pergunta_que_so_le_nao_apaga_o_retrato_do_painel():
+    """Auditoria de 01/12/2026. Todo POST sob /api/entidade/<x>/ que dava
+    certo mandava esquecer o retrato do painel — inclusive os que só LEEM
+    (o Proto, abrir um documento). Uma sessão de escritório alternava a
+    pergunta com uma leitura e obrigava a conta da base inteira em laço."""
+    import asyncio
+
+    from servidor.app import EsquecerORetratoAoMudar
+
+    esquecidos = []
+    class Retratos:
+        def esquecer(self, ent): esquecidos.append(ent)
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+    camada = EsquecerORetratoAoMudar(app, Retratos())
+    async def ir(caminho):
+        async def nada(_m=None): return {}
+        await camada({"type": "http", "method": "POST", "path": caminho}, nada, nada)
+    for caminho in ("/api/entidade/x/escritorio/atendimento", "/api/entidade/x/atendimento",
+                    "/api/entidade/x/identidades/ver", "/api/entidade/x/escritorio/documento"):
+        asyncio.run(ir(caminho))
+    checa(esquecidos == [], f"POST de leitura apagou o retrato: {esquecidos}")
+    for caminho in ("/api/entidade/x/planilha", "/api/entidade/x/chamadas", "/api/entidade/x/escritorio/casos",
+                    "/api/entidade/x/conferencia/abc"):
+        asyncio.run(ir(caminho))
+    checa(esquecidos == ["x"] * 4, f"POST que grava deixou de avisar o retrato: {esquecidos}")
+
+
+@teste
+def o_log_do_apagamento_nao_guarda_o_cpf_em_resumo_sem_chave():
+    """Auditoria de 01/12/2026. O log do apagamento a pedido gravava o
+    SHA-256 do CPF, sem segredo: o CPF tem um bilhão de valores, e quem lê
+    o log o recupera em minutos — justo de quem pediu para ser esquecido."""
+    import hashlib
+    import logging
+
+    cliente, entidade, _ = sindicato()
+    criar(cliente, entidade, COM_EMAIL, "com@exemplo.invalid")
+    linhas = []
+    class Pega(logging.Handler):
+        def emit(self, r): linhas.append(r.getMessage())
+    pega = Pega(); raiz = logging.getLogger("protocol"); raiz.addHandler(pega)
+    antes = raiz.level; raiz.setLevel(logging.INFO)
+    try:
+        r = te._apagar(cliente, entidade, {"cpf": COM_EMAIL, "motivo": "pedido do titular", "pedido_por": "g"},
+                       te._token(cliente, GESTOR, entidade))
+    finally:
+        raiz.removeHandler(pega); raiz.setLevel(antes)
+    checa(r.status_code == 200, f"apagar: {r.status_code}")
+    resumo = hashlib.sha256(COM_EMAIL.encode()).hexdigest()
+    tudo = "\n".join(linhas)
+    checa("APAG" in tudo.upper(), f"o apagamento não deixou linha no log: {linhas[-3:]}")
+    checa(resumo[:12] not in tudo and COM_EMAIL not in tudo, "O LOG DO APAGAMENTO GUARDA O CPF, em claro ou em resumo sem chave")
+
+
+@teste
+def cabecalho_de_cliente_que_nao_e_endereco_nao_vira_origem():
+    """Auditoria de 01/12/2026. O cabeçalho declarado (Fly-Client-IP) era
+    aceito com qualquer conteúdo como chave dos tetos por hora. O que não é
+    endereço de rede não é a origem de ninguém: vale o endereço do socket."""
+    from types import SimpleNamespace
+
+    from servidor.app import _origem_crua
+
+    cfg = SimpleNamespace(cabecalho_do_cliente="Fly-Client-IP", proxies_confiaveis=())
+    def pedido(valor):
+        return SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"), headers={"Fly-Client-IP": valor} if valor is not None else {})
+    checa(_origem_crua(pedido("203.0.113.7"), cfg) == "203.0.113.7", "endereço v4 válido")
+    checa(_origem_crua(pedido("2001:db8::1"), cfg) == "2001:db8::1", "endereço v6 válido")
+    for torto in ("um-texto-qualquer-0001", "203.0.113.7, 198.51.100.2", "1.2.3", ""):
+        checa(_origem_crua(pedido(torto), cfg) == "10.0.0.9", f"aceitou como origem o que não é endereço: {torto!r}")
+    checa(_origem_crua(pedido(None), cfg) == "10.0.0.9", "sem o cabeçalho, o socket")
+
+
+@teste
+def o_confere_vale_para_o_pedido_que_o_gestor_viu():
+    """Auditoria de 01/12/2026 (média). O pedido de identidade era chaveado
+    só pelo CPF. Quem sabia o CPF de alguém com documento na fila criava
+    OUTRA conta para aquele CPF (o que troca a não verificada) e mandava um
+    PDF qualquer, entre o gestor abrir o documento verdadeiro e clicar
+    "confere": a conta verificada era a do intruso. A decisão agora diz
+    QUAL pedido foi visto, e só vale para ele."""
+    cliente, entidade, _ = sindicato()
+    doc = te._pdf(["CARTEIRA DE IDENTIDADE", "SEM EMAIL (CADASTRO DE EXEMPLO)", f"CPF {SEM_EMAIL}"])
+    _, c = criar(cliente, entidade, SEM_EMAIL, "dona@exemplo.invalid")
+    _mandar_identidade(cliente, c.json()["token"], doc)
+    g = _gestor(cliente, entidade)
+    visto = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": visto["id"], "pedido": visto["pedido"]})
+
+    # O INTRUSO troca a conta e o pedido depois de o gestor ter aberto.
+    _, c2 = criar(cliente, entidade, SEM_EMAIL, "intruso@exemplo.invalid")
+    do_intruso = c2.json()["token"]
+    _mandar_identidade(cliente, do_intruso, te._pdf(["QUALQUER COISA"]))
+    decidir = lambda corpo: cliente.post(  # noqa: E731
+        f"/api/entidade/{entidade}/identidades/decidir", headers=g, json=corpo)
+    r = decidir({"id": visto["id"], "decisao": "confere", "pedido": visto["pedido"]})
+    checa(r.status_code == 404, f"O CONFERE VALEU PARA UM PEDIDO QUE O GESTOR NÃO VIU: {r.status_code}")
+    checa(cliente.get("/api/conta/estado", headers=H(do_intruso)).json().get("verificada") is False,
+          "A CONTA DO INTRUSO SAIU VERIFICADA")
+    # Sem dizer qual pedido, não decide. E o pedido novo continua na fila,
+    # para o gestor abrir e decidir sobre ELE.
+    checa(decidir({"id": visto["id"], "decisao": "confere"}).status_code == 422, "decidiu sem dizer qual pedido viu")
+    novo = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
+    checa(novo["pedido"] != visto["pedido"], "o pedido refeito tem a mesma marca do anterior")
+    # A FILA RECARREGADA NÃO É DOCUMENTO ABERTO (revisão de 01/12/2026). A
+    # marca do pedido novo chega ao navegador pela fila; sem abrir o
+    # documento DELE, o gestor decidiria o pedido do intruso tendo visto o
+    # da dona. Quem decide é quem abriu AQUELE pedido.
+    corpo = {"id": novo["id"], "decisao": "confere", "pedido": novo["pedido"]}
+    r = decidir(corpo)
+    checa(r.status_code == 409, f"DECIDIU O PEDIDO NOVO SEM ABRIR O DOCUMENTO DELE: {r.status_code}")
+    checa(cliente.get("/api/conta/estado", headers=H(do_intruso)).json().get("verificada") is False,
+          "A CONTA DO INTRUSO SAIU VERIFICADA pela fila recarregada")
+    ver = lambda corpo: cliente.post(  # noqa: E731
+        f"/api/entidade/{entidade}/identidades/ver", headers=g, json=corpo)
+    checa(ver({"id": novo["id"]}).status_code == 422, "abriu sem dizer qual pedido")
+    checa(ver({"id": novo["id"], "pedido": visto["pedido"]}).status_code == 404,
+          "abriu o documento novo com a marca do pedido antigo")
+    checa(ver({"id": novo["id"], "pedido": novo["pedido"]}).status_code == 200, "não abriu o pedido que está na fila")
+    r = decidir({"id": novo["id"], "decisao": "nao_confere", "motivo": "outra_pessoa", "pedido": novo["pedido"]})
+    checa(r.status_code == 200, f"recusar o pedido que está na fila: {r.status_code} {r.text[:120]}")
 
 
 def main() -> int:

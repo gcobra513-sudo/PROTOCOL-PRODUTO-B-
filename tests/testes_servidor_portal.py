@@ -516,41 +516,152 @@ def teste_na_hospedagem_que_poe_o_cliente_num_cabecalho_proprio():
     print("  ok     cabeçalho próprio da hospedagem, só quando declarado")
 
 
+def _errado(certo):
+    return "000000" if certo != "000000" else "111111"
+
+
+def _errar(portao, certo, origem, vezes):
+    """Quantas erradas foram ACEITAS como tentativa antes de o portão parar
+    de conferir para esta origem."""
+    from servidor import acesso
+    contadas = 0
+    for _ in range(vezes):
+        try:
+            portao.conferir("demo-teste", CPF, _errado(certo), origem)
+        except acesso.CodigoInvalido:
+            contadas += 1
+        except acesso.ExcessoDeTentativas:
+            contadas += 1
+            break
+    return contadas
+
+
 def teste_seis_digitos_nao_se_adivinham_trocando_de_codigo():
     """AUDITORIA DE 29/11/2026. Cinco erradas queimavam o código — e, com o
     código queimado, o teto de três pedidos por hora deixava pedir outro. O
     único freio que sobrava era por ORIGEM, que não segura quem troca de
-    endereço a cada pedido. As erradas agora somam POR CPF, entre códigos."""
+    endereço a cada pedido. As erradas somam POR CPF, entre códigos e entre
+    endereços — com um teto de todos, mais alto que o de cada um."""
     from servidor import acesso
 
     c = Cenario(limite_por_origem=1000)
     portao = c.cliente.app.state.portao
+    certo = portao.emitir("demo-teste", CPF, "dono")
     erradas, excesso = 0, False
-    for rodada in range(8):
-        certo = portao.emitir("demo-teste", CPF, f"endereco-{rodada}")
-        for _ in range(5):
+    for rodada in range(acesso.ERRADAS_POR_CPF_HORA_DE_TODOS):
+        try:
+            portao.conferir("demo-teste", CPF, _errado(certo),
+                            f"endereco-{rodada}")
+        except acesso.CodigoInvalido:
+            erradas += 1
+            continue
+        except acesso.ExcessoDeTentativas as e:
+            if "para este CPF" in str(e):
+                excesso = True
+                break
+            # O código morreu pelo teto de todos: o chutador pede outro.
+            erradas += 1
             try:
-                portao.conferir("demo-teste", CPF,
-                                "000000" if certo != "000000" else "111111",
-                                f"endereco-{rodada}")
-            except acesso.ExcessoDeTentativas as e:
-                if "para este CPF" in str(e):
-                    excesso = True
-                    break
-            except acesso.CodigoInvalido:
-                erradas += 1
-        if excesso:
-            # Trancado: nem o código CERTO passa até a hora virar.
-            certo = portao.emitir("demo-teste", CPF, "outro-endereco")
-            try:
-                portao.conferir("demo-teste", CPF, certo, "outro-endereco")
-                checa(False, "com o teto de erradas estourado, o código certo entrou")
+                certo = portao.emitir("demo-teste", CPF, f"endereco-{rodada}")
             except acesso.ExcessoDeTentativas:
-                pass
+                excesso = True
+                break
+    checa(erradas <= acesso.ERRADAS_POR_CPF_HORA_DE_TODOS,
+          f"{erradas} chutes numa hora para o mesmo CPF, trocando de endereço")
+    try:
+        portao.conferir("demo-teste", CPF, _errado(certo), "mais-um-endereco")
+        checa(False, "aceitou conferir")
+    except acesso.ExcessoDeTentativas:
+        pass
+    except acesso.CodigoInvalido:
+        checa(False, "passado o teto de todos, um endereço novo ainda chuta")
+    print("  ok     códigos errados somam por CPF, entre códigos e endereços")
+
+
+def teste_quem_erra_de_um_lugar_nao_tranca_o_dono_em_outro():
+    """AUDITORIA DE 01/12/2026. As erradas somavam por CPF, de QUALQUER
+    endereço: um terceiro que soubesse o CPF pedia três códigos, errava
+    cinco vezes cada, e o dono ficava uma hora sem entrar nem com o código
+    certo. Gestor e escritório só têm essa porta. A tranca é de quem errou."""
+    from servidor import acesso
+
+    c = Cenario(limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    certo = ""
+    for _ in range(3):
+        try:
+            certo = portao.emitir("demo-teste", CPF, "terceiro")
+        except acesso.ExcessoDeTentativas:
             break
-    checa(excesso and erradas <= acesso.ERRADAS_POR_CPF_HORA,
-          f"{erradas} chutes numa hora para o mesmo CPF, excesso={excesso}")
-    print("  ok     códigos errados somam por CPF, entre códigos")
+        _errar(portao, certo, "terceiro", 5)
+    # O último código emitido foi para a caixa do DONO, e ainda vale.
+    try:
+        checa(portao.conferir("demo-teste", CPF, certo, "dono"),
+              "o dono não recebeu sessão")
+    except PermissionError as e:
+        checa(False, f"as erradas de um terceiro trancaram o dono: {e}")
+    # E quem errou continua parado, mesmo se acertar depois.
+    novo = portao.emitir("demo-teste", CPF, "dono")
+    try:
+        portao.conferir("demo-teste", CPF, novo, "terceiro")
+        checa(False, "quem errou quinze vezes entrou em seguida")
+    except acesso.ExcessoDeTentativas:
+        pass
+    print("  ok     as erradas de um endereço não trancam o dono em outro")
+
+
+def teste_cinco_erradas_de_um_terceiro_nao_matam_o_codigo_do_dono():
+    """O mesmo achado, um passo antes: o código morria na quinta errada de
+    QUALQUER endereço. Bastava errar cinco vezes assim que o dono pedisse.
+    Cada endereço tem as suas cinco; o código só morre pelo teto de todos."""
+    from servidor import acesso
+
+    c = Cenario(limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    certo = portao.emitir("demo-teste", CPF, "dono")
+    checa(_errar(portao, certo, "terceiro", 9) == acesso.TENTATIVAS_DO_CODIGO,
+          "o terceiro errou mais vezes do que cabe a um endereço")
+    try:
+        checa(portao.conferir("demo-teste", CPF, certo, "dono"),
+              "o dono não recebeu sessão")
+    except PermissionError as e:
+        checa(False, f"cinco erradas de um terceiro mataram o código: {e}")
+    # Muitos endereços, cinco de cada: aí o código morre.
+    certo = portao.emitir("demo-teste", CPF, "dono")
+    for i in range(acesso.TENTATIVAS_DO_CODIGO_DE_TODOS):
+        _errar(portao, certo, f"bot-{i}", 5)
+    try:
+        portao.conferir("demo-teste", CPF, certo, "dono")
+        checa(False, "o código sobreviveu a chutes de muitos endereços")
+    except PermissionError:
+        pass
+    print("  ok     o código tem cinco tentativas por endereço e um teto de todos")
+
+
+def teste_quem_gastou_as_tentativas_pode_pedir_outro_codigo():
+    """Antes o código morria na quinta errada e por isso dava para pedir
+    outro. Agora ele continua vivo para os outros endereços — e quem errou
+    de verdade (o dono, com o dedo torto) não pode ficar esperando vencer."""
+    from servidor import acesso
+
+    c = Cenario(limite_de_emissoes=3, limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    for _ in range(3):
+        certo = portao.emitir("demo-teste", CPF, "dono")
+    _errar(portao, certo, "dono", 5)
+    try:
+        novo = portao.emitir("demo-teste", CPF, "dono")
+    except acesso.ExcessoDeTentativas as e:
+        checa(False, f"quem gastou as cinco não pôde pedir outro: {e}")
+        return
+    # Outro endereço, que não errou nada, não ganha a mesma passagem.
+    try:
+        portao.emitir("demo-teste", CPF, "terceiro")
+        checa(False, "um terceiro pediu código além do teto por CPF")
+    except acesso.ExcessoDeTentativas:
+        pass
+    checa(portao.conferir("demo-teste", CPF, novo, "dono"), "sem sessão")
+    print("  ok     quem gastou as tentativas do código pede outro")
 
 
 def teste_enderecos_ipv6_vizinhos_sao_a_mesma_origem():
@@ -3616,6 +3727,9 @@ def teste_o_que_era_do_produto_A_saiu():
 
 
 TESTES.extend([
+    teste_quem_erra_de_um_lugar_nao_tranca_o_dono_em_outro,
+    teste_cinco_erradas_de_um_terceiro_nao_matam_o_codigo_do_dono,
+    teste_quem_gastou_as_tentativas_pode_pedir_outro_codigo,
     teste_o_portao_poda_o_que_ja_nao_conta,
     teste_conferir_codigo_tem_teto_por_origem_e_confere_o_cpf,
     teste_sindicato_suspenso_responde_como_inexistente,

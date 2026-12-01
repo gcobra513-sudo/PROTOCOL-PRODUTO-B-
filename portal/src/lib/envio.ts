@@ -1702,6 +1702,8 @@ export interface IdentidadeNaFila {
   id: string;
   nome: string;
   quando: string;
+  /** Qual pedido é este; volta na decisão. */
+  pedido: string;
   leitura: { cpf?: LidoNoDocumento; nome?: LidoNoDocumento };
 }
 
@@ -1738,11 +1740,11 @@ export async function verIdentidades(apelido: string, token: string): Promise<Id
   return corpo.esperando ?? [];
 }
 
-export async function abrirIdentidade(apelido: string, token: string, id: string): Promise<Blob> {
+export async function abrirIdentidade(apelido: string, token: string, id: string, pedido: string): Promise<Blob> {
   const r = await fetch(identidadesEm(apelido, "/ver"), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ id }),
+    body: JSON.stringify({ id, pedido }),
   });
   if (!r.ok) {
     const corpo = await r.json().catch(() => ({}));
@@ -1755,13 +1757,15 @@ export async function decidirIdentidade(
   apelido: string,
   token: string,
   id: string,
+  pedido: string,
   decisao: "confere" | "nao_confere",
   motivo = "",
 ): Promise<void> {
   const r = await fetch(identidadesEm(apelido, "/decidir"), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ id, decisao, motivo }),
+    // `pedido` diz QUAL pedido foi aberto: a decisão só vale para ele.
+    body: JSON.stringify({ id, pedido, decisao, motivo }),
   });
   if (!r.ok) {
     const corpo = await r.json().catch(() => ({}));

@@ -57,6 +57,10 @@ ARQUIVO = "inscricoes.jsonl"
 #: digitação, não decisão.
 PRAZO_MAXIMO_EM_DIAS = 365
 TRILHAS = ("ajuizar", "executar")
+#: Quantas vezes por dia um escritório propõe a MESMA tese num sindicato.
+#: Propor e desistir em laço mandava e-mail a todos os gestores a cada
+#: volta, sem teto (auditoria de 01/12/2026). Duas cobrem o engano de data.
+PROPOSTAS_POR_DIA = 2
 
 
 class Recusada(ValueError):
@@ -250,6 +254,12 @@ def _criar(pasta: pathlib.Path, ato: str, *, referencia: str, trilha: str,
         raise Recusada("este escritório não está entre os parceiros do "
                        "sindicato")
     with deposito.travada(pasta, deposito.TRAVA_DO_APAGAMENTO):
+        # A PROPOSTA DESISTIDA CONTINUA CONTANDO para o teto do dia.
+        if (ato == "proposta" and propostas_no_dia(
+                pasta, escritorio, referencia, hoje) >= PROPOSTAS_POR_DIA):
+            raise Recusada(
+                "seu escritório já propôs esta inscrição hoje mais de uma "
+                "vez. Tente amanhã, ou fale com o sindicato.")
         for c in _estado(pasta)[0].values():
             if c.referencia != referencia:
                 continue
@@ -271,8 +281,19 @@ def _criar(pasta: pathlib.Path, ato: str, *, referencia: str, trilha: str,
                         "referencia": nova.referencia, "trilha": nova.trilha,
                         "rotulo": nova.rotulo, "escritorio": nova.escritorio,
                         "ate": nova.ate, "quando": nova.aberta_desde,
-                        "quem": quem})
+                        "dia": hoje, "quem": quem})
     return nova
+
+
+def propostas_no_dia(pasta: pathlib.Path, escritorio: str, referencia: str,
+                     dia: str) -> int:
+    """Quantas propostas este escritório fez para esta tese neste dia —
+    liberadas, recusadas ou desistidas, todas contam."""
+    return sum(1 for r in _linhas(pasta)
+               if r.get("ato") == "proposta"
+               and r.get("escritorio") == escritorio
+               and r.get("referencia") == referencia
+               and str(r.get("dia") or str(r.get("quando") or "")[:10]) == dia)
 
 
 def _a_que_existe(pasta: pathlib.Path, ident: str) -> Chamada:

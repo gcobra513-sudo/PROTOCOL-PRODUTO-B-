@@ -44,6 +44,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 import threading
 import pathlib
@@ -165,7 +166,10 @@ def ler_diario(pasta_entidade: pathlib.Path) -> list[dict]:
         return []
     registros = []
     for numero, linha in enumerate(
-        caminho.read_text("utf-8").splitlines(), start=1
+        # POR "\n", e não `splitlines()`: este quebra também em U+2028 e
+        # companhia, que o JSON grava crus dentro de um campo — e um
+        # registro inteiro virava dois pedaços ilegíveis.
+        caminho.read_text("utf-8").split("\n"), start=1
     ):
         linha = linha.strip()
         if not linha:
@@ -256,6 +260,13 @@ def reconstruir_manifesto(
     return destino
 
 
+def cpf_na_linha_crua(bruta: str, digitos: str) -> bool:
+    """Este CPF aparece nesta linha que não se conseguiu ler? Com ou sem a
+    pontuação: a linha é um pedaço de JSON, e o CPF pode estar dos dois
+    jeitos."""
+    return bool(digitos) and digitos in re.sub(r"[.\-\s]", "", bruta)
+
+
 def redigir_no_diario(
     entidade: Entidade, raiz: pathlib.Path, cpf: str
 ) -> int:
@@ -303,13 +314,21 @@ def redigir_no_diario(
         # mão. Apagar A destruía, em silêncio e para sempre, o fragmento do
         # envio de B.
         saida: list[str] = []
-        for bruta in caminho.read_text(encoding="utf-8").splitlines():
+        for bruta in caminho.read_text(encoding="utf-8").split("\n"):
             if not bruta.strip():
                 continue
             try:
                 registro = json.loads(bruta)
             except json.JSONDecodeError:
-                saida.append(bruta)
+                # A LINHA ILEGÍVEL DE TERCEIRO FICA, byte a byte. A DA
+                # PRÓPRIA PESSOA, NÃO: guardá-la é guardar o CPF, o nome e
+                # o e-mail de quem pediu para sair (auditoria de
+                # 01/12/2026). Fica a marca de que houve uma linha ali.
+                if cpf_na_linha_crua(bruta, digitos):
+                    saida.append(json.dumps({"ilegivel_apagada_em": agora}))
+                    redigidos += 1
+                else:
+                    saida.append(bruta)
                 continue
             linha = registro.get("linha")
             if (isinstance(linha, dict)

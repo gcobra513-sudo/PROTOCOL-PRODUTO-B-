@@ -635,6 +635,13 @@ def projetar_acervo(url: str, entidade: str, pessoas) -> int:
     return len(consolidado)
 
 
+def tem_gente(url: str, entidade: str) -> bool:
+    """A base desta entidade tem ALGUÉM? Uma linha, e não a base inteira."""
+    with sessao(url, entidade) as cur:
+        cur.execute("SELECT 1 FROM pessoa LIMIT 1")
+        return cur.fetchone() is not None
+
+
 def base(url: str, entidade: str, cpfs=None) -> list[dict]:
     """TODA a base da entidade — a planilha do sindicato mais os cadastros.
 

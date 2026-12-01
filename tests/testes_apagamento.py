@@ -1053,6 +1053,44 @@ def teste_a_redacao_nao_destroi_a_linha_truncada_de_terceiro():
     print("  ok     a linha truncada de terceiro sobrevive à redação")
 
 
+def teste_a_linha_ilegivel_da_propria_pessoa_nao_sobrevive_ao_apagamento():
+    """Auditoria de 01/12/2026. A linha que não se consegue ler é guardada
+    byte a byte para não destruir o envio de TERCEIRO. Mas quando a linha
+    ilegível é da própria pessoa que pediu para sair, guardá-la é guardar o
+    CPF, o nome e o e-mail dela — e a medição devolvia "nada sobrou", que é
+    a prova que o sindicato dá ao titular."""
+    from servidor import apagamento, deposito
+
+    ent, raiz = _entidade_em_disco("demo-ileg")
+    pasta = ent.pasta(raiz)
+    pasta.mkdir(parents=True, exist_ok=True)
+    dela = '{"protocolo": "PRT-DELA", "linha": {"cpf": "%s", "nome_completo": "FULANA DE TAL (CADASTRO DE EXEMPLO)", "email": "dela@exemplo.inv' % A
+    de_outro = '{"protocolo": "PRT-OUTRO", "linha": {"cpf": "%s", "nome_com' % B
+    with open(pasta / deposito.DIARIO, "a", encoding="utf-8") as fh:
+        fh.write(dela + "\n" + de_outro + "\n")
+    # A MEDIÇÃO ENXERGA a linha ilegível com o CPF dela.
+    checa(apagamento._procurar(pasta / deposito.DIARIO, A, "dela@exemplo.invalid") != "",
+          "a busca por bytes não acha o CPF na linha ilegível")
+    checa(any("diário" in v for v in apagamento.vestigios_do_diario(pasta, A)),
+          f"A MEDIÇÃO NÃO VÊ A LINHA ILEGÍVEL DA PESSOA: {apagamento.vestigios_do_diario(pasta, A)}")
+
+    deposito.redigir_no_diario(ent, raiz, A)
+    bruto = (pasta / deposito.DIARIO).read_text(encoding="utf-8")
+    checa(A not in bruto and "FULANA" not in bruto and "dela@" not in bruto,
+          "A LINHA ILEGÍVEL COM OS DADOS DE QUEM PEDIU PARA SAIR FICOU NO DIÁRIO")
+    checa(de_outro in bruto, "a linha ilegível de TERCEIRO foi destruída")
+    checa(apagamento.vestigios_do_diario(pasta, A) == [], "depois de redigir, a medição ainda acha")
+
+    # E UM CARACTERE DE QUEBRA DE LINHA dentro de um campo (U+2028) não
+    # parte o registro em dois pedaços ilegíveis: o diário é lido por "\n".
+    _anexar_ao_diario(ent, raiz, [{**_registro_do_diario(B, "PRT-2028"),
+                                    "linha": {"cpf": B, "nome_completo": "NOME\u2028PARTIDO (EXEMPLO)"}}])
+    lidos = [r for r in deposito.ler_diario(pasta) if r.get("protocolo") == "PRT-2028"]
+    checa(len(lidos) == 1 and lidos[0]["linha"]["cpf"] == B,
+          "um separador de linha Unicode num campo tornou o registro ilegível")
+    print("  ok     a linha ilegível da pessoa sai; a de terceiro fica; a medição vê")
+
+
 def teste_medir_pela_metade_e_recusado_em_vez_de_silenciado():
     """Adiado 1, e ele era maior do que o rótulo "menor" dizia.
 
@@ -1406,6 +1444,7 @@ TESTES = [
     teste_apagar_limpa_a_area_de_montagem,
     teste_apagar_nao_destroi_recebimento_de_outra_ingestao,
     teste_a_redacao_nao_destroi_a_linha_truncada_de_terceiro,
+    teste_a_linha_ilegivel_da_propria_pessoa_nao_sobrevive_ao_apagamento,
     teste_a_medicao_nao_tem_ponto_cego,
     teste_o_apagamento_leva_a_copia_de_seguranca,
 ]

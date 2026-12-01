@@ -787,27 +787,29 @@ function IdentidadesAConferir({ entidade, token }: { entidade: string; token: st
 
   if (!fila.length) return null;
 
-  async function abrir(id: string) {
+  async function abrir(id: string, pedido: string) {
     setErro("");
     // Aberta dentro do clique, antes da rede: depois, o navegador bloqueia.
     const aba = window.open("", "_blank");
     try {
-      const endereco = URL.createObjectURL(await api.abrirIdentidade(entidade, token, id));
+      const endereco = URL.createObjectURL(await api.abrirIdentidade(entidade, token, id, pedido));
       if (aba) aba.location.href = endereco;
       else window.location.href = endereco;
       setTimeout(() => URL.revokeObjectURL(endereco), 10 * 60 * 1000);
-      setAbertos((a) => [...a, id]);
+      // Pela marca do PEDIDO, não da pessoa: se o pedido for refeito, o
+      // botão volta a pedir que o documento novo seja aberto.
+      setAbertos((a) => [...a, pedido]);
     } catch (e) {
       aba?.close();
       setErro(e instanceof Error ? e.message : "não foi possível abrir");
     }
   }
 
-  async function decidir(id: string, decisao: "confere" | "nao_confere", motivo = "") {
+  async function decidir(id: string, pedido: string, decisao: "confere" | "nao_confere", motivo = "") {
     setIndo(id);
     setErro("");
     try {
-      await api.decidirIdentidade(entidade, token, id, decisao, motivo);
+      await api.decidirIdentidade(entidade, token, id, pedido, decisao, motivo);
     } catch (e) {
       setErro(e instanceof Error ? e.message : "não foi possível registrar");
     } finally {
@@ -835,16 +837,16 @@ function IdentidadesAConferir({ entidade, token }: { entidade: string; token: st
                 {lido.frase}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Botao tipo="secundario" tamanho="pequeno" onClick={() => void abrir(p.id)}>
+                <Botao tipo="secundario" tamanho="pequeno" onClick={() => void abrir(p.id, p.pedido)}>
                   Abrir o documento
                 </Botao>
                 <Botao tipo="principal" tamanho="pequeno"
-                       disabled={indo === p.id || !abertos.includes(p.id)}
-                       onClick={() => void decidir(p.id, "confere")}>
+                       disabled={indo === p.id || !abertos.includes(p.pedido)}
+                       onClick={() => void decidir(p.id, p.pedido, "confere")}>
                   Confere
                 </Botao>
                 <Botao tipo="secundario" tamanho="pequeno"
-                       disabled={indo === p.id || !abertos.includes(p.id)}
+                       disabled={indo === p.id || !abertos.includes(p.pedido)}
                        onClick={() => setRecusando(recusando === p.id ? "" : p.id)}>
                   Não confere
                 </Botao>
@@ -853,7 +855,7 @@ function IdentidadesAConferir({ entidade, token }: { entidade: string; token: st
                 <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Por que não confere">
                   {api.MOTIVOS_DA_RECUSA.map(([motivo, rotulo]) => (
                     <Botao key={motivo} tipo="secundario" tamanho="pequeno" disabled={indo === p.id}
-                           onClick={() => void decidir(p.id, "nao_confere", motivo)}>
+                           onClick={() => void decidir(p.id, p.pedido, "nao_confere", motivo)}>
                       {rotulo}
                     </Botao>
                   ))}

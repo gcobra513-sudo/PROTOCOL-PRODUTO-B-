@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
               "própria cópia (a fotografia do volume): nada a copiar")
         return 0
     try:
-        feito = cofre.espelhar(origem, destino, ent)
+        feito = cofre.espelhar(origem, destino, ent, pasta=ent.pasta(raiz))
     except Exception as e:  # noqa: BLE001
         # Só o TIPO: a mensagem de um erro de depósito traz o caminho.
         print(f"A CÓPIA DE {ent.apelido} FALHOU: {type(e).__name__}",

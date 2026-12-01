@@ -575,6 +575,62 @@ def t_a_demonstracao_repassa_so_o_cofre():
 TESTES.append(t_a_demonstracao_repassa_so_o_cofre)
 
 
+def t_a_copia_nao_ressuscita_quem_foi_apagado():
+    """Auditoria de 01/12/2026. A cópia diária lia o documento no depósito
+    principal e o gravava na cópia SEM a trava do apagamento: um apagamento
+    que caísse entre as duas coisas tirava o documento dos dois lugares e a
+    cópia o regravava em seguida — para sempre, porque a cópia nunca apaga.
+    Agora cada documento é copiado com a trava segurada, e o que sumiu do
+    principal nesse meio tempo é pulado."""
+    import fcntl
+    import os
+    import tempfile
+
+    import boto3
+    from moto import mock_aws
+
+    from servidor import deposito
+
+    with mock_aws(), tempfile.TemporaryDirectory() as d:
+        pasta = pathlib.Path(d)
+        cliente = boto3.client("s3", region_name="sa-east-1")
+        for balde in ("principal", "copia"):
+            cliente.create_bucket(Bucket=balde, CreateBucketConfiguration={"LocationConstraint": "sa-east-1"})
+        principal, copia = cofre.NoS3(cliente, "principal"), cofre.NoS3(cliente, "copia")
+        principal.trocar(SIND, A, "p1", {"sentenca.pdf": b"um"})
+        principal.trocar(SIND, B, "p2", {"rg.pdf": b"dois"})
+
+        # A TRAVA ESTÁ SEGURADA enquanto a cópia grava.
+        travada = []
+        gravar = copia._gravar
+        def espia(chave, corpo):
+            fd = os.open(pasta / deposito.TRAVA_DO_APAGAMENTO, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                travada.append(False); fcntl.flock(fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                travada.append(True)
+            finally:
+                os.close(fd)
+            return gravar(chave, corpo)
+        copia._gravar = espia
+        # E A PESSOA B É APAGADA depois de a lista ser feita, antes da vez dela.
+        tamanhos = principal._tamanhos
+        def lista_e_apaga(prefixo):
+            saida = tamanhos(prefixo)
+            principal.apagar(SIND, B, [])
+            return saida
+        principal._tamanhos = lista_e_apaga
+        feito = cofre.espelhar(principal, copia, SIND, pasta=pasta)
+        checa(travada and all(travada), f"a cópia gravou sem segurar a trava do apagamento: {travada}")
+        checa(copia.contar(SIND, B) == {} and copia.ler(SIND, A, "sentenca.pdf") == b"um",
+              f"O DOCUMENTO DE QUEM FOI APAGADO VOLTOU NA CÓPIA: {copia.contar(SIND, B)}")
+        checa(feito["copiados"] >= 1, f"a conta da cópia: {feito}")
+
+
+TESTES.append(t_a_copia_nao_ressuscita_quem_foi_apagado)
+
+
 def main() -> int:
     print("=" * 70)
     print("COFRE — onde os documentos ficam, no disco e na nuvem")
