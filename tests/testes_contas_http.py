@@ -310,7 +310,7 @@ def a_verificacao_por_documento_de_ponta_a_ponta():
           and SEM_EMAIL not in json.dumps(item) and item["id"],
           f"o item da fila: {item}")
     ver = cliente.post(f"/api/entidade/{entidade}/identidades/ver",
-                       headers=g, json={"id": item["id"]})
+                       headers=g, json={"id": item["id"], "pedido": item["pedido"]})
     checa(ver.status_code == 200 and ver.content == doc
           and ver.headers["content-type"] == "application/pdf",
           f"o gestor não abriu o documento: {ver.status_code}")
@@ -351,6 +351,8 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
                        headers=g).json()["esperando"][0]
     checa(item["leitura"] == {"cpf": "nao_achado", "nome": "nao_achado"},
           f"leitura: {item['leitura']}")
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": item["id"], "pedido": item["pedido"]})
     checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
                        json={"id": item["id"], "decisao": "nao_confere", "pedido": item["pedido"],
                              "motivo": "texto livre sobre a pessoa"}).status_code == 422,
@@ -381,6 +383,8 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
                if i["nome"].startswith("COM EMAIL")][0]["id"]
     pedido_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
                    headers=g).json()["esperando"] if i["nome"].startswith("COM EMAIL")][0]["pedido"]
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": id_dele, "pedido": pedido_dele})
     te._confirmar_planilha(cliente, entidade, te._planilha([
         (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", ""),
         (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
@@ -1056,7 +1060,8 @@ def o_confere_vale_para_o_pedido_que_o_gestor_viu():
     _mandar_identidade(cliente, c.json()["token"], doc)
     g = _gestor(cliente, entidade)
     visto = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
-    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g, json={"id": visto["id"]})
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g,
+                 json={"id": visto["id"], "pedido": visto["pedido"]})
 
     # O INTRUSO troca a conta e o pedido depois de o gestor ter aberto.
     _, c2 = criar(cliente, entidade, SEM_EMAIL, "intruso@exemplo.invalid")
@@ -1073,6 +1078,21 @@ def o_confere_vale_para_o_pedido_que_o_gestor_viu():
     checa(decidir({"id": visto["id"], "decisao": "confere"}).status_code == 422, "decidiu sem dizer qual pedido viu")
     novo = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
     checa(novo["pedido"] != visto["pedido"], "o pedido refeito tem a mesma marca do anterior")
+    # A FILA RECARREGADA NÃO É DOCUMENTO ABERTO (revisão de 01/12/2026). A
+    # marca do pedido novo chega ao navegador pela fila; sem abrir o
+    # documento DELE, o gestor decidiria o pedido do intruso tendo visto o
+    # da dona. Quem decide é quem abriu AQUELE pedido.
+    corpo = {"id": novo["id"], "decisao": "confere", "pedido": novo["pedido"]}
+    r = decidir(corpo)
+    checa(r.status_code == 409, f"DECIDIU O PEDIDO NOVO SEM ABRIR O DOCUMENTO DELE: {r.status_code}")
+    checa(cliente.get("/api/conta/estado", headers=H(do_intruso)).json().get("verificada") is False,
+          "A CONTA DO INTRUSO SAIU VERIFICADA pela fila recarregada")
+    ver = lambda corpo: cliente.post(  # noqa: E731
+        f"/api/entidade/{entidade}/identidades/ver", headers=g, json=corpo)
+    checa(ver({"id": novo["id"]}).status_code == 422, "abriu sem dizer qual pedido")
+    checa(ver({"id": novo["id"], "pedido": visto["pedido"]}).status_code == 404,
+          "abriu o documento novo com a marca do pedido antigo")
+    checa(ver({"id": novo["id"], "pedido": novo["pedido"]}).status_code == 200, "não abriu o pedido que está na fila")
     r = decidir({"id": novo["id"], "decisao": "nao_confere", "motivo": "outra_pessoa", "pedido": novo["pedido"]})
     checa(r.status_code == 200, f"recusar o pedido que está na fila: {r.status_code} {r.text[:120]}")
 

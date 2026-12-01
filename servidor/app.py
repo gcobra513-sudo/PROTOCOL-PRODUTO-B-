@@ -1486,14 +1486,35 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             for p in esperando if p.cpf_hash in por_marcador
         ]}
 
+    #: (gestor, sindicato, marcador da pessoa) -> o pedido que ele abriu.
+    _identidades_abertas: dict[tuple[str, str, str], str] = {}
+
     @app.post("/api/entidade/{apelido}/identidades/ver")
     def ver_identidade(apelido: str, pedido: Request,
                        corpo: dict = Body(default_factory=dict)) -> Response:
         ent = _gestor_de(apelido, pedido)
-        dele, _ = _pedido_de_identidade(ent, str(corpo.get("id") or ""))
+        visto = str(corpo.get("pedido") or "")
+        if not visto:
+            raise _problema(422, "diga qual pedido quer abrir")
+        marcador = str(corpo.get("id") or "")
+        nao_ha = _problema(404, "este pedido não está mais na fila")
+        dele, pedido_dela = _pedido_de_identidade(ent, marcador)
+        if pedido_dela.quando != visto:
+            raise nao_ha
         documento = cofres.padrao(cfg.raiz).identidade(ent, dele)
-        if documento is None:
-            raise _problema(404, "este pedido não está mais na fila")
+        # DE NOVO, depois de ler: o pedido refeito ENTRE a conferência e a
+        # leitura entregaria o documento novo com a marca do antigo.
+        _, pedido_dela = _pedido_de_identidade(ent, marcador)
+        if documento is None or pedido_dela.quando != visto:
+            raise nao_ha
+        # SÓ DECIDE QUEM ABRIU, E ABRIU ESTE PEDIDO (revisão de 01/12/2026).
+        # A marca do pedido chega ao navegador pela fila, e a fila recarrega
+        # sozinha: sem esta anotação, o gestor que abriu o documento da dona
+        # decidia, um clique depois, o pedido que um intruso pôs no lugar.
+        # Guardado NESTE processo, de propósito: se ele reiniciar, o gestor
+        # abre o documento de novo — falha fechada.
+        _identidades_abertas[
+            (_sessao_de(pedido).cpf_hash, ent.apelido, marcador)] = visto
         _auditar(ent, "ver_identidade",
                  quem_hash=_sessao_de(pedido).cpf_hash,
                  alvo_hash=portao.marcar_cpf(dele))
@@ -1521,6 +1542,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         dele, pedido_dela = _pedido_de_identidade(
             ent, str(corpo.get("id") or ""))
         quem = _sessao_de(pedido).cpf_hash
+        if _identidades_abertas.get(
+                (quem, ent.apelido, pedido_dela.cpf_hash)) != visto:
+            raise _problema(
+                409, "abra o documento deste pedido antes de decidir. Se "
+                     "ele mudou depois que você abriu, abra de novo.")
         guarda = cofres.padrao(cfg.raiz)
         with deposito.travada(ent.pasta(cfg.raiz),
                               deposito.TRAVA_DO_APAGAMENTO):
@@ -1536,6 +1562,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # novo, para ser aberto e decidido.
             if feito:
                 guarda.soltar_identidade(ent, dele)
+                _identidades_abertas.pop(
+                    (quem, ent.apelido, pedido_dela.cpf_hash), None)
         if not feito:
             raise _problema(
                 404, "este pedido mudou ou saiu da fila depois que você o "
