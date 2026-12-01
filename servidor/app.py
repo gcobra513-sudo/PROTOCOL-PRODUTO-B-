@@ -4174,6 +4174,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         O GESTOR NÃO CONFERE: 403. Conferir é ler a tese e responder por
         ela, e quem faz isso é o advogado.
         """
+        # A SESSÃO ANTES DE TUDO: sem ela a resposta é 401, e não uma
+        # crítica ao pedido de quem nem entrou.
+        _sessao_de(pedido)
         ato = str(corpo.get("ato") or "")
         ident = str(corpo.get("id") or "")[:80]
         if ato not in ("conferir", "desfazer"):

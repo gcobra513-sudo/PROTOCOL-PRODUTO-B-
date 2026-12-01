@@ -76,13 +76,13 @@ describe("as teses de vários sindicatos, juntas numa lista só", () => {
   });
 
   it("a conferência é de cada sindicato: a linha só é 'conferida' se for em todos", () => {
-    const tese = sindicatos[0].teses!.find((t) => t.id === "T1")!;
+    const tese = sindicatos[0]!.teses!.find((t) => t.id === "T1")!;
     const juntas = tesesJuntas([
       { entidade: "a", nome: "A", teses: [{ ...tese, conferida: true, conferida_por: "Escritório X" }] },
       { entidade: "b", nome: "B", teses: [{ ...tese, conferida: false, pode_conferir: true }] },
     ]);
-    expect(juntas[0].conferida).toBe(false);
-    expect(juntas[0].porSindicato.map((x) => [x.conferida, x.conferida_por, x.pode_conferir])).toEqual([
+    expect(juntas[0]!.conferida).toBe(false);
+    expect(juntas[0]!.porSindicato.map((x) => [x.conferida, x.conferida_por, x.pode_conferir])).toEqual([
       [true, "Escritório X", false],
       [false, "", true],
     ]);
