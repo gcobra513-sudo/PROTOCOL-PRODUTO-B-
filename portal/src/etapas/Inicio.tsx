@@ -12,32 +12,16 @@
  */
 import { Aviso, Botao, Cartao } from "../componentes/ui";
 
+// CURTOS DE PROPÓSITO (01/12/2026): no celular, os quatro passos com três
+// linhas cada empurravam o botão "Começar" para a segunda tela.
 const PASSOS = [
-  {
-    titulo: "Você entra na sua conta",
-    texto:
-      "Cria a sua conta com o seu CPF, o seu e-mail e uma senha. Ou, se " +
-      "preferir, recebe um código no e-mail que o sindicato tem em cadastro.",
-  },
-  {
-    titulo: "Conta quem é e desde quando é filiado",
-    texto:
-      "É a data de filiação que diz de quais ações você faz parte. Os " +
-      "comprovantes de contribuição confirmam.",
-  },
+  { titulo: "Entra na sua conta", texto: "Com o seu CPF e uma senha." },
+  { titulo: "Diz desde quando é filiado", texto: "É isso que define de quais ações você faz parte." },
   {
     titulo: "Anexa o que tem",
-    texto:
-      "Comprovantes de contribuição, e — se você tiver — a sentença e a " +
-      "certidão de trânsito em julgado. Quem não tem também recebe resposta.",
+    texto: "Comprovantes de contribuição e, se tiver, sentença e certidão. Quem não tem também recebe resposta.",
   },
-  {
-    titulo: "Recebe a resposta",
-    texto:
-      "De quais ações você participa, por qual período, e o que pode ser " +
-      "feito em cada uma: executar, se já há sentença; entrar com ação, se " +
-      "ainda não.",
-  },
+  { titulo: "Recebe a resposta", texto: "De quais ações participa e o que dá para fazer em cada uma." },
 ];
 
 export function Inicio({
@@ -64,7 +48,13 @@ export function Inicio({
         </>
       }
     >
-      <ol className="space-y-4">
+      {/* O BOTÃO ANTES DA EXPLICAÇÃO: quem já sabe o que veio fazer não
+          precisa rolar a tela para começar. */}
+      <Botao tipo="principal" onClick={onComecar}>
+        Começar
+      </Botao>
+
+      <ol className="space-y-3">
         {PASSOS.map((p, i) => (
           <li key={p.titulo} className="flex gap-3">
             <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-borda text-sm text-tinta/70">
@@ -79,10 +69,6 @@ export function Inicio({
           </li>
         ))}
       </ol>
-
-      <Botao tipo="principal" onClick={onComecar}>
-        Começar
-      </Botao>
 
       <Aviso tom="neutro">
         <strong>O que isto não é:</strong> não é parecer e não promete

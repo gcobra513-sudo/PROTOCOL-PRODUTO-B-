@@ -39,6 +39,7 @@ import {
   horaDosNumeros,
   convitesDitos,
   emailsDaInscricao,
+  motivoDito,
 } from "./painel";
 
 function g(quem: string, o_que: string, n: number): Gargalo {
@@ -738,5 +739,14 @@ describe("quantos e-mails a inscrição manda", () => {
     expect(emailsDaInscricao(40000)).toBe(
       "Isto manda até 40.000 e-mails de convite e, perto do prazo, até 40.000 de lembrete.",
     );
+  });
+});
+
+describe("por que o sindicato não alcança alguém", () => {
+  it("diz o que corrigir, sem o termo de quem programa", () => {
+    expect(motivoDito("o CPF '00000911110' não fecha o dígito verificador — é erro de cadastro, não afirmação sobre pessoa"))
+      .toBe("CPF com erro de digitação na planilha");
+    expect(motivoDito("sem e-mail o código de acesso não tem para onde ir")).toBe("sem e-mail na planilha");
+    expect(motivoDito("outro motivo qualquer")).toBe("outro motivo qualquer");
   });
 });
