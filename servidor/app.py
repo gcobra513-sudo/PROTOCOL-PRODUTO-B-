@@ -4181,7 +4181,6 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         tribunal = str(corpo.get("tribunal") or "")[:60]
         numero = str(corpo.get("numero") or "")[:5]
         pasta = ent.pasta(cfg.raiz)
-        _auditar(ent, f"tema_{ato}"[:40], quem_hash=quem)
         try:
             if ato == "retirar":
                 return {"id": temas_incluidos.ident(tribunal, numero),
@@ -4223,7 +4222,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         """O ADVOGADO inclui um tema do tribunal na lista deste sindicato,
         com os critérios que ele escreve — ou retira o que incluiu."""
         ent, dele = _do_escritorio(apelido, pedido)
-        return _manter_tema(ent, dele, corpo, _sessao_de(pedido).cpf_hash)
+        quem = _sessao_de(pedido).cpf_hash
+        _auditar(ent, f"tema_{str(corpo.get('ato') or '')}"[:40],
+                 quem_hash=quem)
+        return _manter_tema(ent, dele, corpo, quem)
 
     @app.post("/api/entidade/{apelido}/temas")
     def retirar_tema_pelo_sindicato(
@@ -4234,7 +4236,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         ent = _gestor_de(apelido, pedido)
         if str(corpo.get("ato") or "") != "retirar":
             raise _problema(422, "pedido que não existe")
-        return _manter_tema(ent, None, corpo, _sessao_de(pedido).cpf_hash)
+        quem = _sessao_de(pedido).cpf_hash
+        _auditar(ent, "tema_retirar_pelo_sindicato", quem_hash=quem)
+        return _manter_tema(ent, None, corpo, quem)
 
     @app.post("/api/entidade/{apelido}/teses/conferir")
     def conferir_tese(apelido: str, pedido: Request,
