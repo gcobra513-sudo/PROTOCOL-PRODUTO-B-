@@ -179,7 +179,16 @@ def teste_gargalos_ordenados_por_quantas_pessoas_destravam():
 def teste_cada_gargalo_sabe_quem_destrava():
     """A mesma divisão da tela do filiado, pela razão invertida: aqui serve
     para o sindicato saber o que NÃO adianta tentar resolver."""
-    p = panorama.montar([registro(A)], acervo(("STJ-T1410",)))
+    # UM TEMA AINDA NÃO JULGADO, feito aqui: o teste usava o Tema 1.410
+    # enquanto ele pendia no STJ, e passou a falhar no dia em que o tribunal
+    # o julgou. O que se fixa é a regra, não o estado de um tema.
+    import dataclasses
+
+    cat = acervo(("STJ-T1410",))
+    cat = dataclasses.replace(cat, entendimentos=tuple(
+        dataclasses.replace(e, situacao="afetado", julgado_em="", tese="")
+        if e.id == "STJ-T1410" else e for e in cat.entendimentos))
+    p = panorama.montar([registro(A)], cat)
     for g in p.gargalos:
         checa(g.quem in pendencia.DONOS, f"gargalo sem dono: {g!r}")
     donos = {g.quem for g in p.gargalos}

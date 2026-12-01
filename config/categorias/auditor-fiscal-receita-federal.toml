@@ -182,27 +182,43 @@ tema            = "1119"
 recursos        = []
 numero_cnj      = ""
 situacao        = "julgado"
+julgado_em      = "2020-12-18"
 suspensao_nacional = false
+# QUESTÃO E TESE TRANSCRITAS DO STF, como ele as publica (leitura de
+# 01/12/2026). Até essa data esta entrada dizia OUTRA COISA: que a coisa
+# julgada alcança toda a categoria quando a sentença não delimita os
+# beneficiários. Não é o que o Tema 1.119 decide — ele trata de MANDADO DE
+# SEGURANÇA COLETIVO de ENTIDADE ASSOCIATIVA DE CARÁTER CIVIL. O efeito
+# antigo (`coisa_julgada_alcanca_a_categoria`) saiu junto: aplicar a um
+# sindicato, em ação ordinária, a regra de outro regime é o erro que a
+# observação abaixo já mandava não cometer.
 questao = """
-Alcance subjetivo da coisa julgada em ação coletiva quando a sentença não
-delimita expressamente os beneficiários.
+Necessidade de juntada da autorização expressa dos associados, da relação
+nominal, bem como da comprovação de filiação prévia, para a cobrança de
+valores pretéritos de título judicial decorrente de mandado de segurança
+coletivo impetrado por entidade associativa de caráter civil.
 """
 tese = """
-PREENCHER — transcrever do acórdão. O que se apurou na pesquisa é que, quando
-a sentença coletiva não delimita expressamente seus beneficiários, a coisa
-julgada alcança toda a categoria, e não apenas os filiados. NÃO CITAR sem
-conferir o inteiro teor.
+É desnecessária a autorização expressa dos associados, a relação nominal
+destes, bem como a comprovação de filiação prévia, para a cobrança de valores
+pretéritos de título judicial decorrente de mandado de segurança coletivo
+impetrado por entidade associativa de caráter civil.
 """
 trilha          = "executar"
-efeito          = "coisa_julgada_alcanca_a_categoria"
+efeito          = ""
 criterios = [
-  "a sentença coletiva não delimita expressamente os beneficiários",
+  "o título vem de MANDADO DE SEGURANÇA COLETIVO",
+  "impetrado por entidade associativa de caráter civil",
+  "a cobrança é de valores pretéritos desse título",
 ]
-fonte = "PREENCHER — acórdão do STF"
+fonte = "https://portal.stf.jus.br/jurisprudenciaRepercussao/verTeseTema.asp?numTema=1119"
 observacoes = """
-NÃO MONITORÁVEL pela nossa coleta: o STF está fora do DataJud. Qualquer
-acompanhamento deste tema é leitura humana, e o motor não deve sugerir o
-contrário.
+SEM EFEITO NO MOTOR, de propósito: é referência para o advogado. Nenhuma
+ação deste catálogo é mandado de segurança coletivo de associação; se uma
+entrar, é ela que dirá a que este tema serve.
+
+A leitura do STF passou a ser feita pela máquina (página pública de temas
+de repercussão geral); o DataJud continua sem o STF.
 
 Relacionado e a conferir: RE 573.232, sobre legitimidade do associado para
 executar sentença de ação coletiva de ASSOCIAÇÃO — regime diferente do de
@@ -220,16 +236,37 @@ tribunal        = "STJ"
 tema            = "1410"
 recursos        = []
 numero_cnj      = ""
-situacao        = "a_conferir"
+situacao        = "julgado"
+afetado_em      = "2026-02-24"
+julgado_em      = "2026-05-07"
 suspensao_nacional = false
+# QUESTÃO E TESE TRANSCRITAS DO STJ (Portal de Dados Abertos, leitura de
+# 01/12/2026: "Trânsito em Julgado"). Os CRITÉRIOS são a tese posta em
+# condições, para o advogado conferir caso a caso — a máquina não sabe se
+# houve negativa expressa para uma pessoa.
 questao = """
-Prescrição do fundo de direito nas relações de trato sucessivo em que a
-Fazenda Pública figura como devedora.
+1. Definir se, nas relações jurídicas de trato sucessivo em que a Fazenda
+Pública figure como devedora, a prescrição do fundo de direito depende da
+negativa expressa do direito reclamado.
+2. Definir se a inércia do Município de Estreito em implantar adicional por
+tempo de serviço, na forma do art. 288 da Lei Municipal n. 7/1990, em folha
+de pagamento, deu início ao prazo de prescrição do fundo de direito.
 """
-tese            = "PREENCHER — conferir no portal de repetitivos do STJ."
+tese = """
+1. Nas relações jurídicas de trato sucessivo em que a Fazenda Pública figure
+como devedora, a prescrição do fundo de direito depende da negativa expressa
+do direito reclamado, em ato normativo de efeito concreto ou ato
+administrativo formalizado e com ciência ao servidor.
+2. A inércia do Município de Estreito em implantar adicional por tempo de
+serviço, na forma do art. 288 da Lei Municipal n. 7/1990, em folha de
+pagamento, não deu início ao prazo de prescrição do fundo de direito.
+"""
 trilha          = "ambas"
 efeito          = "prazo_prescricional"
-criterios       = []
+criterios = [
+  "relação de trato sucessivo em que a Fazenda Pública é a devedora",
+  "NÃO houve negativa expressa do direito, em ato normativo de efeito concreto ou ato administrativo formalizado com ciência ao servidor",
+]
 fonte = "https://www.stj.jus.br/sites/portalp/Paginas/Comunicacao/Noticias/2026/26052026-Pagina-de-Repetitivos-destaca-prescricao-do-fundo-de-direito-nas-relacoes-de-trato-sucessivo-em-que-a-Fazenda-e-.aspx"
 observacoes = """
 Já citado em CAMINHO.md desde antes desta rodada. `elegibilidade._p7_prescricao`
@@ -251,6 +288,7 @@ numero_cnj      = ""
 orgao           = "Primeira Seção"
 situacao        = "julgado"
 afetado_em      = "2024-12-10"
+julgado_em      = "2026-03-11"
 suspensao_nacional = false
 questao = """
 Possibilidade de afastar a Súmula 343/STF para admitir ação rescisória por
@@ -259,7 +297,19 @@ adotar entendimento contrário ao do título executado — no contexto do
 reajuste de 28,86% sobre a Retribuição Adicional Variável (RAV) e do
 reposicionamento funcional da Lei 8.627/1993.
 """
-tese            = "PREENCHER — conferir a redação oficial no portal de repetitivos."
+# TESE TRANSCRITA DO STJ (Portal de Dados Abertos, leitura de 01/12/2026:
+# "Acórdão Publicado", em 17/03/2026).
+tese = """
+Aplica-se o óbice do verbete sumular n. 343/STF às ações rescisórias
+ajuizadas com base em ofensa à literal disposição de lei (arts. 485, V,
+CPC/1973, e 966, V, CPC/2015), que visem desconstituir decisões judiciais
+prolatadas antes do julgamento do Tema Repetitivo n. 548/STJ, em 11.09.2013,
+nos quais tenha sido reconhecida, para efeito de aplicação do reajuste de
+28,86% sobre a Retribuição Adicional Variável (RAV), a possibilidade de
+compensação do percentual com os supervenientes reposicionamentos funcionais
+da carreira de Auditor Fiscal da Receita Federal, implementados pela Lei n.
+8.627/1993.
+"""
 trilha          = "executar"
 efeito          = "limite_a_rescisoria_contra_titulo"
 criterios = [
