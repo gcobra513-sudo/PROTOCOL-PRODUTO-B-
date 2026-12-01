@@ -610,7 +610,11 @@ def leitura_de_exemplo(raiz: pathlib.Path) -> None:
                            "se estende aos servidores inativos.", ""),
         tribunais.TemaLido(T, "9004", "julgado", "Mérito Julgado", dia(200),
                            dia(6), "", "Tema FICTÍCIO: termo inicial da "
-                           "prescrição na aposentadoria de exemplo.", ""),
+                           "prescrição na aposentadoria de exemplo.",
+                           # COM TESE: é o tema do radar que quem apresenta
+                           # inclui e CONFERE, do começo ao fim.
+                           "Tese FICTÍCIA: o prazo de exemplo começa na data "
+                           "da aposentadoria de exemplo."),
     ]
     agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     tribunais.guardar(

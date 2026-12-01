@@ -128,7 +128,17 @@ def pode_conferir(pasta: pathlib.Path, catalogo, ident: str,
                     "neste sindicato")
     falta = entendimentos.impedimentos_de(item)
     if falta:
-        return "ainda não dá para conferir: " + "; ".join(falta)
+        # NAS PALAVRAS DE QUEM LÊ. A autópsia fala a língua do arquivo
+        # ("STJ-T1302: homologado sem a tese transcrita"); o advogado
+        # precisa saber o que falta, não o nome do campo.
+        if getattr(item, "pendente", False) and not item.tese.strip():
+            # "Ainda não temos", e não "o tribunal não fixou": pode estar
+            # julgado e a tese só chegar na próxima leitura do dia.
+            return ("ainda não temos a tese deste tema lida do tribunal; "
+                    "sem ela não há o que conferir")
+        return "ainda não dá para conferir: " + "; ".join(
+            f.split(": ", 1)[-1].replace("homologado", "falta").replace(
+                "homologada", "falta") for f in falta)
     return ""
 
 
@@ -176,10 +186,20 @@ def aplicar(catalogo, pasta: pathlib.Path):
     return catalogo.com_conferidas(tuple(conferidas_))
 
 
-def do_sindicato(ent, raiz: pathlib.Path, ambiente: dict | None = None):
-    """O catálogo que o sindicato contratou, com as conferências dele. É POR
-    AQUI que painel, tela do filiado, avisos e reavaliação carregam: se cada
-    um carregasse por conta própria, um diria "pode" e o outro não."""
-    return aplicar(
+def base_do_sindicato(ent, raiz: pathlib.Path, ambiente: dict | None = None):
+    """O que se ACOMPANHA para este sindicato: o catálogo que ele contratou
+    mais os temas que os escritórios dele incluíram pelo portal
+    (`temas_incluidos.py`) — ainda sem as conferências."""
+    from . import temas_incluidos
+
+    return temas_incluidos.aplicar(
         entendimentos.do_ambiente(tuple(ent.categorias), ambiente),
-        ent.pasta(raiz))
+        ent.pasta(raiz), raiz)
+
+
+def do_sindicato(ent, raiz: pathlib.Path, ambiente: dict | None = None):
+    """O catálogo como este sindicato o tem: o que se acompanha, com o que
+    os escritórios dele conferiram. É POR AQUI que painel, tela do filiado,
+    avisos e reavaliação carregam: se cada um carregasse por conta própria,
+    um diria "pode" e o outro não."""
+    return aplicar(base_do_sindicato(ent, raiz, ambiente), ent.pasta(raiz))

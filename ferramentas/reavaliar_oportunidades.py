@@ -102,7 +102,11 @@ def main() -> int:
     # têm de sair do mesmo catálogo.
     from servidor import conferidas
 
-    catalogo = conferidas.aplicar(catalogo, ent.pasta(raiz))
+    from servidor import temas_incluidos
+
+    catalogo = conferidas.aplicar(
+        temas_incluidos.aplicar(catalogo, ent.pasta(raiz), raiz),
+        ent.pasta(raiz))
     if not catalogo.assinatura:
         # Entidade sem categoria contratada não tem o que avaliar, e isto é
         # estado legítimo — não há ação nem entendimento dela aqui dentro.

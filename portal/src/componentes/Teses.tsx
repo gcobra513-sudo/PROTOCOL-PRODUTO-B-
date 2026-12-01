@@ -61,12 +61,15 @@ export function Teses({
   teses,
   de,
   desfazer,
+  retirar,
 }: {
   teses: Tese[];
   de?: string;
   /** O SINDICATO pode desfazer a conferência que um escritório fez: quem
    *  fala com o filiado é ele. Conferir, não — isso é do advogado. */
   desfazer?: (id: string) => Promise<void>;
+  /** E retirar um tema que um escritório incluiu pelo portal. */
+  retirar?: (tese: Tese) => Promise<void>;
 }) {
   const [aberta, setAberta] = useState("");
   const [indo, setIndo] = useState("");
@@ -161,6 +164,24 @@ export function Teses({
                         className="font-medium text-acento underline"
                       >
                         Desfazer a conferência
+                      </button>
+                    ) : null}
+                  </p>
+                ) : null}
+                {t.incluida_por ? (
+                  <p>
+                    Tema incluído por <strong className="text-tinta">{t.incluida_por}</strong>, pelo portal.{" "}
+                    {retirar && t.pode_retirar ? (
+                      <button
+                        type="button"
+                        disabled={indo === t.id}
+                        onClick={() => {
+                          setIndo(t.id);
+                          void retirar(t).finally(() => setIndo(""));
+                        }}
+                        className="font-medium text-acento underline"
+                      >
+                        Deixar de acompanhar
                       </button>
                     ) : null}
                   </p>

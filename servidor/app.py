@@ -86,6 +86,7 @@ from . import (
     rol,
     fichas,
     substituidos,
+    temas_incluidos,
     trocas,
     validacao,
     vigia,
@@ -3180,9 +3181,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         }
 
     def _rotulos_das_acoes(ent: entidades.Entidade) -> dict[str, str]:
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo
-        )
+        catalogo = conferidas.base_do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
         # E AS INSCRIÇÕES: quem se inscreve para um TEMA vira caso do
         # escritório por aquele tema, que não é ação coletiva do catálogo.
         return {**{c.referencia: c.rotulo
@@ -3200,8 +3200,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
     def _opcoes_de_inscricao(ent: entidades.Entidade) -> dict[str, dict]:
         """referência -> {trilha, rotulo}: para o quê se pode abrir. Do
         catálogo que ESTE sindicato contratou, nunca do que a tela mandar."""
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        catalogo = conferidas.base_do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
         return {t.id: {"referencia": t.id, "rotulo": t.rotulo,
                        "trilha": "executar" if t.tipo == "acao" else "ajuizar"}
                 for t in teses.do_catalogo(catalogo)}
@@ -4125,9 +4125,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         pedido, e não guardado no retrato: a resposta depende de QUEM vê."""
         visao = _teses_da_entidade(ent)
         pasta = ent.pasta(cfg.raiz)
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        catalogo = conferidas.base_do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
         feitas = conferidas.vigentes(pasta, catalogo)
+        postos = temas_incluidos.incluidos(pasta, cfg.raiz)
         nomes = {e.id: e.nome for e in escritorios.cadastrados(pasta)}
         teses_ = []
         for t in visao.get("teses", []):
@@ -4146,8 +4147,16 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 "pode_desfazer": bool(feita) and (
                     dele is None or feita["escritorio"] == dele.id),
                 "por_que_nao": "" if t["conferida"] else motivo,
+                # TEMA INCLUÍDO PELO PORTAL: por quem, e se quem olha retira.
+                "incluida_por": nomes.get(postos[t["id"]]["escritorio"], "")
+                if t["id"] in postos else "",
+                "pode_retirar": t["id"] in postos and (
+                    dele is None or postos[t["id"]]["escritorio"] == dele.id),
             })
-        return {**visao, "teses": teses_}
+        return {**visao, "teses": teses_,
+                # AS CARREIRAS deste sindicato, para quem vai incluir um tema
+                # do radar dizer a qual delas ele serve.
+                "categorias": list(catalogo.categorias)}
 
     @app.get("/api/entidade/{apelido}/teses")
     def ver_teses(apelido: str, pedido: Request) -> dict:
@@ -4163,6 +4172,73 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _auditar(ent, "ver_teses", quem_hash=_sessao_de(pedido).cpf_hash)
         return {"entidade": ent.apelido, "sindicato": ent.nome,
                 **_teses_para(ent, dele)}
+
+    def _manter_tema(ent: entidades.Entidade, dele, corpo: dict,
+                     quem: str) -> dict:
+        """Incluir (só o escritório) ou retirar um tema do radar na lista de
+        teses DESTE sindicato (`servidor/temas_incluidos.py`)."""
+        ato = str(corpo.get("ato") or "")
+        tribunal = str(corpo.get("tribunal") or "")[:60]
+        numero = str(corpo.get("numero") or "")[:5]
+        pasta = ent.pasta(cfg.raiz)
+        try:
+            if ato == "retirar":
+                return {"id": temas_incluidos.ident(tribunal, numero),
+                        "retirado": temas_incluidos.retirar(
+                            pasta, tribunal, numero,
+                            escritorio=dele.id if dele else None)}
+            if ato != "incluir" or dele is None:
+                raise _problema(422, "pedido que não existe")
+            temas_incluidos.incluir(
+                pasta, cfg.raiz,
+                entendimentos.do_ambiente(tuple(ent.categorias),
+                                          cfg.ambiente_do_catalogo),
+                tribunal=tribunal, numero=numero,
+                categoria=str(corpo.get("categoria") or ""),
+                criterios=corpo.get("criterios"), escritorio=dele.id)
+        except temas_incluidos.Recusado as e:
+            raise _problema(422, str(e)) from None
+        log.info("tema incluído ent=%s tema=%s-%s escritorio=%s",
+                 ent.apelido, tribunal, numero, dele.id)
+        # O GESTOR É AVISADO: a lista de teses do sindicato dele cresceu.
+        onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=teses"
+                if cfg.portal else "o portal")
+        for destino in sorted(set(
+                rol.carregar_gestores(pasta).por_cpf.values())):
+            _despachar(lambda d=destino: correio.enviar_mensagem(
+                d, f"{ent.nome}: tema novo acompanhado pelo escritório",
+                f"O escritório {dele.nome} passou a acompanhar o {tribunal}, "
+                f"Tema {numero}, para os filiados do {ent.nome}.\n\n"
+                f"Por enquanto é simulação: o sindicato e o escritório veem "
+                f"quem a tese alcançaria, e nenhum filiado vê permissão até "
+                f"o advogado conferir. Para ver ou retirar, abra {onde}."))
+        return {"id": temas_incluidos.ident(tribunal, numero),
+                "incluido": True}
+
+    @app.post("/api/entidade/{apelido}/escritorio/temas")
+    def manter_tema_pelo_escritorio(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> dict:
+        """O ADVOGADO inclui um tema do tribunal na lista deste sindicato,
+        com os critérios que ele escreve — ou retira o que incluiu."""
+        ent, dele = _do_escritorio(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        _auditar(ent, f"tema_{str(corpo.get('ato') or '')}"[:40],
+                 quem_hash=quem)
+        return _manter_tema(ent, dele, corpo, quem)
+
+    @app.post("/api/entidade/{apelido}/temas")
+    def retirar_tema_pelo_sindicato(
+            apelido: str, pedido: Request,
+            corpo: dict = Body(default_factory=dict)) -> dict:
+        """O SINDICATO só RETIRA: incluir é ler a tese e escrever os
+        critérios, e isso é do advogado."""
+        ent = _gestor_de(apelido, pedido)
+        if str(corpo.get("ato") or "") != "retirar":
+            raise _problema(422, "pedido que não existe")
+        quem = _sessao_de(pedido).cpf_hash
+        _auditar(ent, "tema_retirar_pelo_sindicato", quem_hash=quem)
+        return _manter_tema(ent, None, corpo, quem)
 
     @app.post("/api/entidade/{apelido}/teses/conferir")
     def conferir_tese(apelido: str, pedido: Request,
@@ -4192,8 +4268,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         quem = _sessao_de(pedido).cpf_hash
         _auditar(ent, f"tese_{ato}"[:40], quem_hash=quem)
         pasta = ent.pasta(cfg.raiz)
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        catalogo = conferidas.base_do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
         try:
             if ato == "desfazer":
                 conferidas.desfazer(pasta, ident,
@@ -4297,6 +4373,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 ent, escritorios.por_id(ent.pasta(cfg.raiz),
                                         dele["escritorio"]["id"]))
             sindicatos[-1]["teses"] = do_sindicato["teses"]
+            sindicatos[-1]["categorias"] = do_sindicato["categorias"]
             for r in do_sindicato.get("radar", []):
                 radar.setdefault((r["tribunal"], r["numero"]), r)
             # O QUE ESTE ESCRITÓRIO JÁ DISSE de cada tema do radar.
@@ -4444,6 +4521,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # cada pessoa pode, e o retrato guardado não pode sobreviver a isso.
         arquivos = [pasta / substituidos.ARQUIVO, pasta / fichas.ARQUIVO,
                     pasta / conferencia.ARQUIVO, pasta / conferidas.ARQUIVO,
+                    pasta / temas_incluidos.ARQUIVO,
                     pasta / escritorios.CADASTRO]
         arquivos += sorted((cfg.raiz / "tribunais").glob("*.json"))
         for caminho in arquivos:

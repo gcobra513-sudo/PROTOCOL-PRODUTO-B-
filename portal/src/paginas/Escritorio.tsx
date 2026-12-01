@@ -489,6 +489,24 @@ function LinhaDaTese({
                 ) : (
                   <p>Ainda não conferida{x.por_que_nao ? `: ${x.por_que_nao}.` : "."}</p>
                 )}
+                {x.incluida_por ? (
+                  <p className="mt-1 text-tinta/65">
+                    Tema incluído por {x.incluida_por}.{" "}
+                    {x.pode_retirar ? (
+                      <button type="button" disabled={indo === x.entidade}
+                              onClick={() => {
+                                setIndo(x.entidade);
+                                void api.manterTema(x.entidade, token, {
+                                  ato: "retirar", tribunal: tese.tribunal, numero: tese.id.split("-T")[1] ?? "",
+                                }).then(onMudou).catch((e) => setErro(e instanceof Error ? e.message : "não foi possível retirar"))
+                                  .finally(() => setIndo(""));
+                              }}
+                              className="font-medium text-acento underline">
+                        Deixar de acompanhar
+                      </button>
+                    ) : null}
+                  </p>
+                ) : null}
               </div>
             </div>
           ))}
@@ -530,6 +548,90 @@ function LinhaDaTese({
           {erro ? <p className="text-[15px] text-alerta" role="alert">{erro}</p> : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** DO RADAR PARA A LISTA DE TESES. O advogado diz para qual sindicato e
+ *  carreira o tema serve e escreve os critérios; a questão e a tese vêm do
+ *  tribunal. A partir daí a máquina mostra quem o tema alcançaria — como
+ *  simulação, até ele conferir. */
+function AcompanharTema({
+  tema,
+  sindicatos,
+  token,
+  onFeito,
+  onCancelar,
+}: {
+  tema: { tribunal: string; numero: string };
+  sindicatos: api.SindicatoDoEscritorio[];
+  token: string;
+  onFeito: () => void;
+  onCancelar: () => void;
+}) {
+  const [entidade, setEntidade] = useState(sindicatos[0]?.entidade ?? "");
+  const carreiras = sindicatos.find((x) => x.entidade === entidade)?.categorias ?? [];
+  const [categoria, setCategoria] = useState("");
+  const [texto, setTexto] = useState("");
+  const [indo, setIndo] = useState(false);
+  const [erro, setErro] = useState("");
+  const escolhida = categoria || (carreiras.length === 1 ? carreiras[0]! : "");
+  const criterios = texto.split("\n").map((c) => c.trim()).filter(Boolean);
+
+  async function incluir() {
+    setErro("");
+    setIndo(true);
+    try {
+      await api.manterTema(entidade, token, {
+        ato: "incluir", tribunal: tema.tribunal, numero: tema.numero, categoria: escolhida, criterios,
+      });
+      onFeito();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "não foi possível gravar");
+    } finally {
+      setIndo(false);
+    }
+  }
+
+  const campo = "h-12 w-full rounded-lg border border-borda bg-carta px-3 text-[16px] text-tinta";
+  return (
+    <div className="mt-3 space-y-3 rounded-lg bg-papel p-3">
+      {sindicatos.length > 1 ? (
+        <label className="block">
+          <span className="mb-1 block text-[15px] font-medium text-tinta">Para qual sindicato</span>
+          <select className={campo} value={entidade}
+                  onChange={(e) => { setEntidade(e.target.value); setCategoria(""); }}>
+            {sindicatos.map((x) => <option key={x.entidade} value={x.entidade}>{x.nome}</option>)}
+          </select>
+        </label>
+      ) : null}
+      {carreiras.length > 1 ? (
+        <label className="block">
+          <span className="mb-1 block text-[15px] font-medium text-tinta">Para qual carreira</span>
+          <select className={campo} value={categoria} onChange={(e) => setCategoria(e.target.value)}>
+            <option value="">Escolha…</option>
+            {carreiras.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+      ) : null}
+      <label className="block">
+        <span className="mb-1 block text-[15px] font-medium text-tinta">Critérios, um por linha</span>
+        <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)}
+                  placeholder="Ex.: aposentado com paridade"
+                  className="w-full rounded-lg border border-borda bg-carta px-3 py-2 text-[16px] text-tinta" />
+        <span className="mt-1 block text-[13px] text-tinta/60">
+          As condições da tese, para conferir caso a caso. Sem nome, CPF ou número de processo.
+          A questão e a tese vêm do tribunal.
+        </span>
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Botao tamanho="pequeno" disabled={indo || !entidade || !escolhida || criterios.length === 0}
+               onClick={() => void incluir()}>
+          {indo ? "Gravando..." : "Acompanhar este tema"}
+        </Botao>
+        <Botao tipo="secundario" tamanho="pequeno" onClick={onCancelar}>Cancelar</Botao>
+      </div>
+      {erro ? <p className="text-[15px] text-alerta" role="alert">{erro}</p> : null}
     </div>
   );
 }
@@ -659,6 +761,7 @@ export function Escritorio({
   const [erro, setErro] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [versao, setVersao] = useState(0);
+  const [acompanhando, setAcompanhando] = useState("");
   const [texto, setTexto] = useState("");
   const [situacao, setSituacao] = useState("");
   const [aberto, setAberto] = useState("");
@@ -863,6 +966,23 @@ export function Escritorio({
                     </Botao>
                     <Botao tipo="secundario" tamanho="pequeno" disabled={ocupado} onClick={() => triar(r, "nao_interessa")}>
                       Não interessa
+                    </Botao>
+                  </div>
+                )}
+                {/* DO RADAR PARA A LISTA: o advogado passa a acompanhar o
+                    tema e vê quem ele alcança. */}
+                {acompanhando === `${r.tribunal}-${r.numero}` ? (
+                  <AcompanharTema
+                    tema={r}
+                    sindicatos={dados?.sindicatos ?? []}
+                    token={token}
+                    onCancelar={() => setAcompanhando("")}
+                    onFeito={() => { setAcompanhando(""); setVersao((v) => v + 1); }}
+                  />
+                ) : (
+                  <div className="mt-2">
+                    <Botao tamanho="pequeno" onClick={() => setAcompanhando(`${r.tribunal}-${r.numero}`)}>
+                      Acompanhar e ver quem alcança
                     </Botao>
                   </div>
                 )}
