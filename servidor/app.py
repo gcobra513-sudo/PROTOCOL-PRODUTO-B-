@@ -1478,7 +1478,10 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         por_marcador = {portao.marcar_cpf(c): n for c, n in nomes.items()}
         return {"esperando": [
             {"id": p.cpf_hash, "nome": por_marcador[p.cpf_hash] or "(sem nome)",
-             "quando": p.quando, "leitura": p.leitura}
+             "quando": p.quando, "leitura": p.leitura,
+             # QUAL pedido é este: volta na decisão, para o "confere" valer
+             # só para o documento que o gestor abriu.
+             "pedido": p.quando}
             for p in esperando if p.cpf_hash in por_marcador
         ]}
 
@@ -1511,6 +1514,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 decisao == "nao_confere"
                 and motivo not in contas_.MOTIVOS_DA_RECUSA):
             raise _problema(422, "decisão fora da lista")
+        visto = str(corpo.get("pedido") or "")
+        if not visto:
+            raise _problema(422, "diga qual pedido foi conferido")
         dele, pedido_dela = _pedido_de_identidade(
             ent, str(corpo.get("id") or ""))
         quem = _sessao_de(pedido).cpf_hash
@@ -1518,16 +1524,21 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         with deposito.travada(ent.pasta(cfg.raiz),
                               deposito.TRAVA_DO_APAGAMENTO):
             if decisao == "confere":
-                feito = contas.aceitar_identidade(ent.apelido,
-                                                  pedido_dela.cpf_hash)
+                feito = contas.aceitar_identidade(
+                    ent.apelido, pedido_dela.cpf_hash, visto)
             else:
                 feito = contas.recusar_identidade(
-                    ent.apelido, pedido_dela.cpf_hash, motivo)
+                    ent.apelido, pedido_dela.cpf_hash, motivo, visto)
             # DECIDIDO, O DOCUMENTO SAI: não se guarda RG de quem já foi
-            # conferido, nem de quem foi recusado.
-            guarda.soltar_identidade(ent, dele)
+            # conferido, nem de quem foi recusado. SÓ SE DECIDIU: o pedido
+            # que mudou depois de aberto fica na fila, com o documento
+            # novo, para ser aberto e decidido.
+            if feito:
+                guarda.soltar_identidade(ent, dele)
         if not feito:
-            raise _problema(404, "este pedido não está mais na fila")
+            raise _problema(
+                404, "este pedido mudou ou saiu da fila depois que você o "
+                     "abriu. Atualize a tela e abra o documento de novo.")
         _auditar(ent, "conferir_identidade" if decisao == "confere"
                  else "recusar_identidade",
                  quem_hash=quem, alvo_hash=portao.marcar_cpf(dele))

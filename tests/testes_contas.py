@@ -68,6 +68,12 @@ def teste(f):
     return rodar
 
 
+def _visto(c, marca) -> str:
+    """O pedido que está na fila agora — é o que quem decide diz ter visto."""
+    p = c.identidade_pelo_marcador(ENT, marca)
+    return p.quando if p else "nenhum"
+
+
 def recusa(tipo, acao, msg):
     try:
         acao()
@@ -356,20 +362,20 @@ def o_pedido_de_verificacao_por_documento(c, raiz):
     checa([x.cpf_hash for x in c.identidades_esperando(ENT)] == [marca]
           and c.identidades_esperando("sind-b") == [], "a fila é do sindicato")
     # RECUSAR: sai da fila, a pessoa fica sabendo por quê, e pode mandar outro.
-    recusa(ValueError, lambda: c.recusar_identidade(ENT, marca, "porque sim"),
+    recusa(ValueError, lambda: c.recusar_identidade(ENT, marca, "porque sim", _visto(c, marca)),
            "motivo fora da lista fechada")
-    checa(c.recusar_identidade(ENT, marca, "ilegivel") is True, "recusar")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel", _visto(c, marca)) is True, "recusar")
     p = c.identidade_pelo_marcador(ENT, marca)
     checa(p.situacao == "recusada" and p.motivo == "ilegivel"
           and c.identidades_esperando(ENT) == [], f"recusada: {p}")
-    checa(c.recusar_identidade(ENT, marca, "ilegivel") is False, "recusar duas vezes")
+    checa(c.recusar_identidade(ENT, marca, "ilegivel", _visto(c, marca)) is False, "recusar duas vezes")
     c.pedir_identidade(ENT, A, {})
     checa(c.identidade_pelo_marcador(ENT, marca).situacao == "esperando", "mandou outro")
     # ACEITAR: verifica a conta DAQUELE e-mail, e o pedido some.
-    checa(c.aceitar_identidade(ENT, marca) is True, "aceitar")
+    checa(c.aceitar_identidade(ENT, marca, _visto(c, marca)) is True, "aceitar")
     checa(c.de(ENT, A).verificada and c.de(ENT, A).como_verificou == "documento"
           and c.identidade_pelo_marcador(ENT, marca) is None, f"verificada: {c.de(ENT, A)}")
-    checa(c.aceitar_identidade(ENT, marca) is False, "aceitar sem pedido")
+    checa(c.aceitar_identidade(ENT, marca, _visto(c, marca)) is False, "aceitar sem pedido")
     recusa(contas.Recusa, lambda: c.pedir_identidade(ENT, A, {}),
            "conta já verificada pediu verificação")
     # O INTRUSO pede; a dona assume o CPF com outro e-mail; o gestor clica
@@ -379,7 +385,7 @@ def o_pedido_de_verificacao_por_documento(c, raiz):
     criar(c, cpf=B, email="bia@exemplo.invalid")
     checa(c.identidade_pelo_marcador(ENT, c.marcador(B)) is None,
           "o pedido do intruso sobreviveu à troca da conta")
-    checa(c.aceitar_identidade(ENT, c.marcador(B)) is False
+    checa(c.aceitar_identidade(ENT, c.marcador(B), _visto(c, c.marcador(B))) is False
           and not c.de(ENT, B).verificada, "a dona saiu verificada pelo documento do intruso")
     # E o apagamento leva o pedido.
     c.pedir_identidade(ENT, B, {})

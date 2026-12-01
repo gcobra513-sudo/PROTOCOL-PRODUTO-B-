@@ -315,10 +315,10 @@ def a_verificacao_por_documento_de_ponta_a_ponta():
           and ver.headers["content-type"] == "application/pdf",
           f"o gestor não abriu o documento: {ver.status_code}")
     checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                       json={"id": item["id"], "decisao": "talvez"}).status_code == 422,
+                       json={"id": item["id"], "decisao": "talvez", "pedido": item["pedido"]}).status_code == 422,
           "decisão fora da lista")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                     json={"id": item["id"], "decisao": "confere"})
+                     json={"id": item["id"], "decisao": "confere", "pedido": item["pedido"]})
     checa(r.status_code == 200 and r.json().get("verificada") is True,
           f"confere: {r.status_code} {r.text[:200]}")
 
@@ -352,11 +352,11 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
     checa(item["leitura"] == {"cpf": "nao_achado", "nome": "nao_achado"},
           f"leitura: {item['leitura']}")
     checa(cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                       json={"id": item["id"], "decisao": "nao_confere",
+                       json={"id": item["id"], "decisao": "nao_confere", "pedido": item["pedido"],
                              "motivo": "texto livre sobre a pessoa"}).status_code == 422,
           "motivo fora da lista fechada")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir", headers=g,
-                     json={"id": item["id"], "decisao": "nao_confere",
+                     json={"id": item["id"], "decisao": "nao_confere", "pedido": item["pedido"],
                            "motivo": "ilegivel"})
     checa(r.status_code == 200 and r.json().get("verificada") is False,
           f"recusa: {r.status_code} {r.text[:200]}")
@@ -379,6 +379,8 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
     id_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
                headers=g).json()["esperando"]
                if i["nome"].startswith("COM EMAIL")][0]["id"]
+    pedido_dele = [i for i in cliente.get(f"/api/entidade/{entidade}/identidades",
+                   headers=g).json()["esperando"] if i["nome"].startswith("COM EMAIL")][0]["pedido"]
     te._confirmar_planilha(cliente, entidade, te._planilha([
         (COM_EMAIL, "COM EMAIL (CADASTRO DE EXEMPLO)", ""),
         (SEM_EMAIL, "SEM EMAIL (CADASTRO DE EXEMPLO)", ""),
@@ -387,7 +389,7 @@ def o_gestor_recusa_o_documento_e_a_pessoa_fica_sabendo_por_que():
     _, cd = criar(cliente, entidade, COM_EMAIL, "dona@exemplo.invalid")
     r = cliente.post(f"/api/entidade/{entidade}/identidades/decidir",
                      headers=_gestor(cliente, entidade),
-                     json={"id": id_dele, "decisao": "confere"})
+                     json={"id": id_dele, "decisao": "confere", "pedido": pedido_dele})
     estado = cliente.get("/api/conta/estado", headers=H(cd.json()["token"])).json()
     checa(r.status_code == 404 and estado.get("verificada") is False,
           f"o documento do intruso verificou a dona: {r.status_code} {estado}")
@@ -1038,6 +1040,41 @@ def cabecalho_de_cliente_que_nao_e_endereco_nao_vira_origem():
     for torto in ("um-texto-qualquer-0001", "203.0.113.7, 198.51.100.2", "1.2.3", ""):
         checa(_origem_crua(pedido(torto), cfg) == "10.0.0.9", f"aceitou como origem o que não é endereço: {torto!r}")
     checa(_origem_crua(pedido(None), cfg) == "10.0.0.9", "sem o cabeçalho, o socket")
+
+
+@teste
+def o_confere_vale_para_o_pedido_que_o_gestor_viu():
+    """Auditoria de 01/12/2026 (média). O pedido de identidade era chaveado
+    só pelo CPF. Quem sabia o CPF de alguém com documento na fila criava
+    OUTRA conta para aquele CPF (o que troca a não verificada) e mandava um
+    PDF qualquer, entre o gestor abrir o documento verdadeiro e clicar
+    "confere": a conta verificada era a do intruso. A decisão agora diz
+    QUAL pedido foi visto, e só vale para ele."""
+    cliente, entidade, _ = sindicato()
+    doc = te._pdf(["CARTEIRA DE IDENTIDADE", "SEM EMAIL (CADASTRO DE EXEMPLO)", f"CPF {SEM_EMAIL}"])
+    _, c = criar(cliente, entidade, SEM_EMAIL, "dona@exemplo.invalid")
+    _mandar_identidade(cliente, c.json()["token"], doc)
+    g = _gestor(cliente, entidade)
+    visto = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
+    cliente.post(f"/api/entidade/{entidade}/identidades/ver", headers=g, json={"id": visto["id"]})
+
+    # O INTRUSO troca a conta e o pedido depois de o gestor ter aberto.
+    _, c2 = criar(cliente, entidade, SEM_EMAIL, "intruso@exemplo.invalid")
+    do_intruso = c2.json()["token"]
+    _mandar_identidade(cliente, do_intruso, te._pdf(["QUALQUER COISA"]))
+    decidir = lambda corpo: cliente.post(  # noqa: E731
+        f"/api/entidade/{entidade}/identidades/decidir", headers=g, json=corpo)
+    r = decidir({"id": visto["id"], "decisao": "confere", "pedido": visto["pedido"]})
+    checa(r.status_code == 404, f"O CONFERE VALEU PARA UM PEDIDO QUE O GESTOR NÃO VIU: {r.status_code}")
+    checa(cliente.get("/api/conta/estado", headers=H(do_intruso)).json().get("verificada") is False,
+          "A CONTA DO INTRUSO SAIU VERIFICADA")
+    # Sem dizer qual pedido, não decide. E o pedido novo continua na fila,
+    # para o gestor abrir e decidir sobre ELE.
+    checa(decidir({"id": visto["id"], "decisao": "confere"}).status_code == 422, "decidiu sem dizer qual pedido viu")
+    novo = cliente.get(f"/api/entidade/{entidade}/identidades", headers=g).json()["esperando"][0]
+    checa(novo["pedido"] != visto["pedido"], "o pedido refeito tem a mesma marca do anterior")
+    r = decidir({"id": novo["id"], "decisao": "nao_confere", "motivo": "outra_pessoa", "pedido": novo["pedido"]})
+    checa(r.status_code == 200, f"recusar o pedido que está na fila: {r.status_code} {r.text[:120]}")
 
 
 def main() -> int:

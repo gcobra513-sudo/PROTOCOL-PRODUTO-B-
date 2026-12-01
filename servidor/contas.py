@@ -638,18 +638,25 @@ class Contas:
                 "ORDER BY quando", (entidade,)).fetchall()
         return [self._identidade(l) for l in linhas]
 
+    # A DECISÃO É SOBRE O PEDIDO QUE FOI VISTO (`visto` é o `quando` dele,
+    # devolvido na fila). O pedido é chaveado pelo CPF, e quem troca a conta
+    # e manda outro documento cria um pedido NOVO na mesma chave: sem dizer
+    # qual foi visto, o "confere" dado ao documento verdadeiro verificava a
+    # conta de quem o trocou depois (auditoria de 01/12/2026).
+
     def recusar_identidade(self, entidade: str, cpf_hash: str,
-                           motivo: str) -> bool:
+                           motivo: str, visto: str) -> bool:
         if motivo not in MOTIVOS_DA_RECUSA:
             raise ValueError(f"motivo desconhecido: {motivo!r}")
         with self._conectar() as cx:
             return bool(cx.execute(
                 "UPDATE identidades SET situacao = 'recusada', motivo = ? "
                 "WHERE entidade = ? AND cpf_hash = ? AND "
-                "situacao = 'esperando'",
-                (motivo, entidade, cpf_hash)).rowcount)
+                "situacao = 'esperando' AND quando = ?",
+                (motivo, entidade, cpf_hash, visto)).rowcount)
 
-    def aceitar_identidade(self, entidade: str, cpf_hash: str) -> bool:
+    def aceitar_identidade(self, entidade: str, cpf_hash: str,
+                           visto: str) -> bool:
         """O "confere" de quem olhou o documento. Verifica a conta que
         PEDIU (a do mesmo e-mail), no mesmo comando — uma conta trocada
         entre o pedido e o clique não sai verificada no lugar dela."""
@@ -657,8 +664,8 @@ class Contas:
             cx.execute("BEGIN IMMEDIATE")
             pedido = cx.execute(
                 "SELECT email FROM identidades WHERE entidade = ? AND "
-                "cpf_hash = ? AND situacao = 'esperando'",
-                (entidade, cpf_hash)).fetchone()
+                "cpf_hash = ? AND situacao = 'esperando' AND quando = ?",
+                (entidade, cpf_hash, visto)).fetchone()
             feito = 0
             if pedido is not None:
                 feito = cx.execute(
