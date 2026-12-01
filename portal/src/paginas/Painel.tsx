@@ -2286,7 +2286,13 @@ export function Painel({
     </Cartao>
       {/* AS TESES ACOMPANHADAS, no fim do resumo: é o que explica de onde
           vêm as pendências de "conferência por advogado" acima. */}
-      <Teses teses={teses?.teses ?? []} />
+      <Teses
+        teses={teses?.teses ?? []}
+        desfazer={async (id) => {
+          await api.conferirTese(entidade, token, id, "desfazer").catch(() => undefined);
+          await api.verTeses(entidade, token).then(setTeses).catch(() => undefined);
+        }}
+      />
       </div>
 
       {/* ----------------------------------------------------- FILIADOS */}

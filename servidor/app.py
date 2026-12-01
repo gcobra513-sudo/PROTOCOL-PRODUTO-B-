@@ -66,6 +66,7 @@ from . import (
     atendimento_do_escritorio,
     apagamento,
     conferencia,
+    conferidas,
     documentos,
     acesso,
     banco,
@@ -2055,9 +2056,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # Recarrega a cada pedido de propósito: homologar é ato de advogado
         # que acontece no arquivo, e catálogo guardado em memória continuaria
         # recusando depois de alguém assinar.
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo
-        )
+        catalogo = conferidas.do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
 
         comum = {
             "entidade": ent.apelido,
@@ -2297,9 +2297,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         ent = _gestor_de(apelido, pedido)
         _auditar(ent, "panorama",
                  quem_hash=_sessao_de(pedido).cpf_hash)
-        catalogo = entendimentos.do_ambiente(
-            tuple(ent.categorias), cfg.ambiente_do_catalogo
-        )
+        catalogo = conferidas.do_sindicato(
+            ent, cfg.raiz, cfg.ambiente_do_catalogo)
         # DO BANCO QUANDO HÁ BANCO, do diário quando não há. Não são duas
         # verdades: o banco é projeção do diário, e um teste monta o panorama
         # das duas pontas e exige que sejam idênticos.
@@ -4120,19 +4119,107 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # é o mesmo para todos.
         return dict(_retrato_da_base(ent)["teses"])
 
+    def _teses_para(ent: entidades.Entidade, dele) -> dict:
+        """As teses, com QUEM CONFERIU e se quem está olhando pode conferir
+        (`dele` é o escritório da sessão; `None` é o gestor). Calculado por
+        pedido, e não guardado no retrato: a resposta depende de QUEM vê."""
+        visao = _teses_da_entidade(ent)
+        pasta = ent.pasta(cfg.raiz)
+        catalogo = entendimentos.do_ambiente(
+            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        feitas = conferidas.vigentes(pasta, catalogo)
+        nomes = {e.id: e.nome for e in escritorios.cadastrados(pasta)}
+        teses_ = []
+        for t in visao.get("teses", []):
+            feita = feitas.get(t["id"])
+            motivo = (conferidas.pode_conferir(pasta, catalogo, t["id"],
+                                               dele.id)
+                      if dele is not None else "só o escritório confere")
+            teses_.append({
+                **t,
+                "conferida_por": nomes.get(feita["escritorio"], "")
+                if feita else "",
+                "conferida_em": feita["quando"] if feita else "",
+                # O que veio conferido do catálogo não se confere de novo
+                # nem se desfaz por aqui.
+                "pode_conferir": not t["conferida"] and not motivo,
+                "pode_desfazer": bool(feita) and (
+                    dele is None or feita["escritorio"] == dele.id),
+                "por_que_nao": "" if t["conferida"] else motivo,
+            })
+        return {**visao, "teses": teses_}
+
     @app.get("/api/entidade/{apelido}/teses")
     def ver_teses(apelido: str, pedido: Request) -> dict:
         """As teses acompanhadas para este sindicato — para a DIRETORIA e
         para o ESCRITÓRIO que ele contratou. O filiado não vê: a contagem
         da base não é dele, e "N poderiam" lido por um leigo vira promessa.
         """
+        dele = None
         try:
             ent = _gestor_de(apelido, pedido)
         except HTTPException:
-            ent, _ = _do_escritorio(apelido, pedido)
+            ent, dele = _do_escritorio(apelido, pedido)
         _auditar(ent, "ver_teses", quem_hash=_sessao_de(pedido).cpf_hash)
         return {"entidade": ent.apelido, "sindicato": ent.nome,
-                **_teses_da_entidade(ent)}
+                **_teses_para(ent, dele)}
+
+    @app.post("/api/entidade/{apelido}/teses/conferir")
+    def conferir_tese(apelido: str, pedido: Request,
+                      corpo: dict = Body(default_factory=dict)) -> dict:
+        """O ADVOGADO DO ESCRITÓRIO marca a tese como conferida — e é isso
+        que faz o filiado alcançado passar a ler "você pode"
+        (`servidor/conferidas.py`). Desfazer, ele ou o sindicato.
+
+        O GESTOR NÃO CONFERE: 403. Conferir é ler a tese e responder por
+        ela, e quem faz isso é o advogado.
+        """
+        # A SESSÃO ANTES DE TUDO: sem ela a resposta é 401, e não uma
+        # crítica ao pedido de quem nem entrou.
+        _sessao_de(pedido)
+        ato = str(corpo.get("ato") or "")
+        ident = str(corpo.get("id") or "")[:80]
+        if ato not in ("conferir", "desfazer"):
+            raise _problema(422, "pedido que não existe")
+        dele = None
+        if ato == "desfazer":
+            try:
+                ent = _gestor_de(apelido, pedido)
+            except HTTPException:
+                ent, dele = _do_escritorio(apelido, pedido)
+        else:
+            ent, dele = _do_escritorio(apelido, pedido)
+        quem = _sessao_de(pedido).cpf_hash
+        _auditar(ent, f"tese_{ato}"[:40], quem_hash=quem)
+        pasta = ent.pasta(cfg.raiz)
+        catalogo = entendimentos.do_ambiente(
+            tuple(ent.categorias), cfg.ambiente_do_catalogo)
+        try:
+            if ato == "desfazer":
+                conferidas.desfazer(pasta, ident,
+                                    escritorio=dele.id if dele else None)
+                return {"id": ident, "conferida": False}
+            conferidas.conferir(pasta, catalogo, ident, escritorio=dele.id)
+        except conferidas.Recusada as e:
+            raise _problema(422, str(e)) from None
+        log.info("tese conferida ent=%s id=%s escritorio=%s",
+                 ent.apelido, ident, dele.id)
+        # O GESTOR É AVISADO: a partir de agora os filiados alcançados leem
+        # outra resposta, e quem fala com eles é o sindicato.
+        rotulo = next((t.rotulo for t in teses.do_catalogo(catalogo)
+                       if t.id == ident), ident)
+        onde = (f"{cfg.portal}?entidade={ent.apelido}&tela=teses"
+                if cfg.portal else "o portal")
+        for destino in sorted(set(
+                rol.carregar_gestores(pasta).por_cpf.values())):
+            _despachar(lambda d=destino: correio.enviar_mensagem(
+                d, f"{ent.nome}: tese conferida pelo escritório",
+                f"O escritório {dele.nome} marcou como conferida: "
+                f"{rotulo}.\n\nA partir de agora, os filiados que ela "
+                f"alcança passam a ver na tela deles o que podem fazer. "
+                f"Se isso não devia ter acontecido, o sindicato pode "
+                f"desfazer em {onde}."))
+        return {"id": ident, "conferida": True}
 
     @app.get("/api/entidade/{apelido}/teses/{tese_id}/pessoas")
     def ver_pessoas_da_tese(apelido: str, tese_id: str,
@@ -4206,7 +4293,9 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # AS TESES DE CADA SINDICATO, e as novidades de todos juntas: é
             # o "bom dia" do escritório — o que os tribunais decidiram, e
             # quantas pessoas de cada cliente isso alcança.
-            do_sindicato = _teses_da_entidade(ent)
+            do_sindicato = _teses_para(
+                ent, escritorios.por_id(ent.pasta(cfg.raiz),
+                                        dele["escritorio"]["id"]))
             sindicatos[-1]["teses"] = do_sindicato["teses"]
             for r in do_sindicato.get("radar", []):
                 radar.setdefault((r["tribunal"], r["numero"]), r)
@@ -4350,8 +4439,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         tribunais, o catálogo e o dia."""
         pasta = ent.pasta(cfg.raiz)
         partes = [banco.carimbo(cfg.banco_url, ent.apelido)]
+        # COM AS CONFERÊNCIAS E O CADASTRO DE ESCRITÓRIOS: a tese que o
+        # advogado acabou de conferir (ou o escritório que saiu) muda o que
+        # cada pessoa pode, e o retrato guardado não pode sobreviver a isso.
         arquivos = [pasta / substituidos.ARQUIVO, pasta / fichas.ARQUIVO,
-                    pasta / conferencia.ARQUIVO]
+                    pasta / conferencia.ARQUIVO, pasta / conferidas.ARQUIVO,
+                    pasta / escritorios.CADASTRO]
         arquivos += sorted((cfg.raiz / "tribunais").glob("*.json"))
         for caminho in arquivos:
             try:

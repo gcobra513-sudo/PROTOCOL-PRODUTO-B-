@@ -334,6 +334,31 @@ class Catalogo:
             ),
         )
 
+    def com_conferidas(self, ids) -> "Catalogo":
+        """Uma cópia em que estas entradas valem como conferidas.
+
+        O arquivo do catálogo diz o que se acompanha e com que critérios;
+        QUEM conferiu, e onde isso fica guardado, não é assunto do núcleo
+        (decisão de 01/12/2026: confere o advogado, pelo portal). Aqui só
+        chega a lista — e entrada que não passaria na autópsia como
+        conferida (sem fonte, sem tese, ação sem período) NÃO entra: fica
+        como está, por mais que a lista a traga.
+        """
+        alvo = set(ids)
+        return replace(
+            self,
+            entendimentos=tuple(
+                replace(e, homologado="S")
+                if e.id in alvo and not impedimentos_de(e) else e
+                for e in self.entendimentos
+            ),
+            acoes=tuple(
+                replace(a, homologado="S")
+                if a.id in alvo and not impedimentos_de(a) else a
+                for a in self.acoes
+            ),
+        )
+
     def homologando(self, ids: tuple[str, ...]) -> "Catalogo":
         """Uma cópia com estas entradas homologadas.
 
@@ -405,6 +430,15 @@ def _conferir(e: Entendimento) -> list[str]:
         if not e.tese.strip() or e.tese.strip().startswith("PREENCHER"):
             erros.append(f"{e.id}: homologado sem a tese transcrita")
     return erros
+
+
+def impedimentos_de(item) -> list[str]:
+    """O que impede ESTA entrada de ser conferida — a mesma autópsia do
+    carregamento, feita sobre a entrada como ficaria. Vazio: pode."""
+    como_ficaria = replace(item, homologado="S")
+    if isinstance(item, AcaoColetiva):
+        return _conferir_acao(como_ficaria)
+    return _conferir(como_ficaria)
 
 
 def _conferir_acao(a: AcaoColetiva) -> list[str]:

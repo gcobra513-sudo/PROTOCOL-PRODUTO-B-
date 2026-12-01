@@ -31,7 +31,7 @@ import sys
 from nucleo import cadastro as conta
 from nucleo import entendimentos, motor, panorama, participacao
 
-from . import banco, deposito, fichas, substituidos, vigia
+from . import banco, conferidas, deposito, fichas, substituidos, vigia
 
 log = logging.getLogger("protocol.retrato")
 
@@ -104,7 +104,7 @@ def base_e_lidos(raiz: pathlib.Path, banco_url: str, ent):
 
 
 def avaliar(raiz: pathlib.Path, ambiente: dict, ent, registros, lidos) -> list:
-    catalogo = entendimentos.do_ambiente(tuple(ent.categorias), ambiente)
+    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
     return panorama.por_pessoa(
         registros, catalogo, lidos,
         substituidos.por_cpf(ent.pasta(raiz)),
@@ -165,7 +165,7 @@ def o_que_mudou(banco_url: str, ent, catalogo, base) -> dict:
 def calcular(raiz: pathlib.Path, banco_url: str, ambiente: dict, ent) -> dict:
     """TUDO O QUE AS TELAS DO SINDICATO TIRAM DA BASE INTEIRA, de UMA busca
     e UMA avaliação."""
-    catalogo = entendimentos.do_ambiente(tuple(ent.categorias), ambiente)
+    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
     registros, lidos = base_e_lidos(raiz, banco_url, ent)
     # A ORDEM É PELA MEMÓRIA. Medido: a base inteira ocupa perto de 400 MB
     # e as pessoas avaliadas outros 330. Primeiro o que só precisa da base
