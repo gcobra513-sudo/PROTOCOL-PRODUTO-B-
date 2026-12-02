@@ -856,7 +856,15 @@ def lembrar_parados(pasta_entidade: pathlib.Path, *, sindicato: str,
             except Exception:  # noqa: BLE001 — a conta volta para quem chama
                 pass
         with deposito.travada(pasta_entidade, deposito.TRAVA_DO_APAGAMENTO):
+            # DE NOVO, COM O APAGAMENTO PARADO. A lista foi lida antes dos
+            # e-mails, que levam segundos cada: quem pediu para sair nesse
+            # meio já foi apagado, e anotar o aviso com o CPF dele o traria
+            # de volta ao arquivo (revisão de 02/12/2026).
+            vivos = _estado(pasta_entidade)
             for c in casos:
+                atual = vivos.get((c.cpf, c.acao))
+                if atual is None or atual.escritorio != ident:
+                    continue
                 _anexar(pasta_entidade, {
                     "ato": "aviso", "quando": quando, "cpf": c.cpf,
                     "acao": c.acao, "escritorio": ident,

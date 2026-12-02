@@ -2882,6 +2882,28 @@ def teste_o_endereco_de_quem_opera_na_configuracao():
     print("  ok     endereço torto não sobe; ausente sobe avisando")
 
 
+def teste_o_aviso_ao_dono_nao_reescreve_quem_pediu_para_sair():
+    """REVISÃO DE 02/12/2026. O aviso de troca mandava o e-mail e depois
+    anotava "dono avisado" com o CPF e o e-mail pedido — sem olhar de novo.
+    Quem pedisse apagamento durante o envio voltava ao arquivo."""
+    from servidor import trocas
+
+    c = Cenario()
+    pasta = c.ent.pasta(c.raiz)
+    trocas.pedir(pasta, cpf=CPF_DIGITOS, de="fulano@exemplo.org",
+                 para="pedido@exemplo.invalid")
+
+    class ApagaNoMeio:
+        def enviar_mensagem(self, destino, assunto, corpo):
+            trocas.remover_pessoa(pasta, CPF_DIGITOS)
+
+    trocas.avisar_donos(pasta, nome="Sindicato de Teste", correio=ApagaNoMeio())
+    texto = (pasta / trocas.ARQUIVO).read_text("utf-8") if (pasta / trocas.ARQUIVO).exists() else ""
+    checa(CPF_DIGITOS not in texto and "pedido@exemplo.invalid" not in texto,
+          "O CPF DE QUEM PEDIU PARA SAIR VOLTOU AO ARQUIVO pelo aviso de troca")
+    print("  ok     o aviso de troca não reescreve quem saiu durante o envio")
+
+
 def teste_o_aviso_ao_dono_nunca_vai_para_o_endereco_pedido():
     """O aviso ao dono vai para o e-mail que o PORTÃO tem hoje. Quando não
     há nenhum — a pessoa saiu do acesso com a troca ainda pedida, ou é uma
@@ -3861,6 +3883,7 @@ def teste_o_que_era_do_produto_A_saiu():
 
 
 TESTES.extend([
+    teste_o_aviso_ao_dono_nao_reescreve_quem_pediu_para_sair,
     teste_o_link_do_email_abre_a_sessao_uma_vez,
     teste_o_dono_entra_pelo_link_mesmo_com_o_cpf_trancado,
     teste_o_email_leva_o_link_e_a_rota_abre_a_sessao,
