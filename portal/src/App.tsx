@@ -21,7 +21,7 @@ import { AcessosDaDemo } from "./componentes/AcessosDaDemo";
 import { Casca } from "./componentes/Casca";
 import { Privacidade } from "./componentes/Privacidade";
 import { Progresso } from "./componentes/Progresso";
-import { Aviso, Botao } from "./componentes/ui";
+import { Aviso, Botao, Cartao } from "./componentes/ui";
 import { Carreira } from "./etapas/Carreira";
 import { Confirmar } from "./etapas/Confirmar";
 import { Documentos, tiposFaltando } from "./etapas/Documentos";
@@ -171,6 +171,19 @@ export function App() {
   const [comecou, setComecou] = useState(false);
   const [etapa, setEtapa] = useState(0);
   const [token, setToken] = useState("");
+  // O LINK DE ENTRADA que veio no e-mail do código. O segredo é lido UMA vez
+  // e apagado do endereço na hora: não fica no histórico, nem num print da
+  // tela. Entrar pede um clique — o leitor de e-mail que abre links sozinho
+  // não gasta o link de ninguém.
+  const [segredo, setSegredo] = useState(() => {
+    const achado = api.segredoDoLink();
+    if (achado && typeof window !== "undefined") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    return achado;
+  });
+  const [entrandoPeloLink, setEntrandoPeloLink] = useState(false);
+  const [erroDoLink, setErroDoLink] = useState("");
   // O que quem entrou É, dito pelo servidor. Nulo: ninguém entrou, ou ainda
   // não se sabe — e aí o menu mostra tudo.
   const [papeis, setPapeis] = useState<Papeis | null>(null);
@@ -435,6 +448,39 @@ export function App() {
     } finally {
       setEnviando(false);
     }
+  }
+
+  if (segredo && !token) {
+    const entrar = async () => {
+      setErroDoLink("");
+      setEntrandoPeloLink(true);
+      try {
+        const { token: novo } = await api.entrarPeloLink(apelido, segredo);
+        setSegredo("");
+        entrou(novo, "");
+      } catch (e) {
+        setErroDoLink(e instanceof Error ? e.message : "este link não vale mais");
+      } finally {
+        setEntrandoPeloLink(false);
+      }
+    };
+    return (
+      <main className="mx-auto max-w-xl px-4 py-10">
+        <Cartao titulo="Entrar no portal"
+                explicacao="Você abriu o link que foi para o seu e-mail. Ele vale uma vez só.">
+          {erroDoLink ? (
+            <>
+              <Aviso tom="alerta">{erroDoLink}</Aviso>
+              <Botao tipo="secundario" onClick={() => setSegredo("")}>Pedir outro código</Botao>
+            </>
+          ) : (
+            <Botao disabled={entrandoPeloLink} onClick={() => void entrar()}>
+              {entrandoPeloLink ? "Entrando..." : "Entrar"}
+            </Botao>
+          )}
+        </Cartao>
+      </main>
+    );
   }
 
   // SEM SINDICATO NO LINK, a pessoa chegou pela porta da frente: é a página

@@ -807,6 +807,33 @@ def teste_a_proposta_nao_se_repete_em_laco():
 TESTES.append(teste_a_proposta_nao_se_repete_em_laco)
 
 
+def teste_o_lembrete_nao_reescreve_quem_pediu_para_sair():
+    """REVISÃO DE 02/12/2026. O lembrete lia os casos, mandava os e-mails
+    (segundos, cada um) e SÓ ENTÃO anotava o aviso — com o CPF de cada caso.
+    Quem pedisse apagamento durante o envio era apagado e, um instante
+    depois, voltava ao arquivo pela anotação."""
+    pasta = pasta_nova()
+    encaminhar(pasta, [A, B], quando="2026-11-01T10:00:00+00:00")
+
+    class ApagaNoMeio:
+        mandadas: list = []
+
+        def enviar_mensagem(self, destino, assunto, corpo):
+            # A pessoa A pede para sair ENQUANTO o e-mail está saindo.
+            esc.remover_pessoa(pasta, A)
+
+    esc.lembrar_parados(pasta, sindicato="S", correio=ApagaNoMeio(),
+                        agora="2026-11-26T10:00:00+00:00")
+    texto = (pasta / esc.ARQUIVO).read_text("utf-8")
+    checa(A not in texto, "O CPF DE QUEM PEDIU PARA SAIR VOLTOU AO ARQUIVO pelo lembrete")
+    checa(texto.count('"motivo": "parado"') == 1 and B in texto,
+          "o lembrete de quem continua não foi anotado")
+    print("  ok     o lembrete não reescreve quem saiu durante o envio")
+
+
+TESTES.append(teste_o_lembrete_nao_reescreve_quem_pediu_para_sair)
+
+
 def main() -> int:
     print("=" * 70)
     print("ESCRITÓRIOS — o encaminhamento do filiado, e o retorno")

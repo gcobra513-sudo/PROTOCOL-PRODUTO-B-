@@ -24,6 +24,32 @@ CARACTERES = 4_000_000
 #: Ações que um PDF dispara sozinho ou a um clique, e que não cabem num
 #: documento que um terceiro manda para outra pessoa abrir.
 _ACOES = ("/JavaScript", "/Launch", "/ImportData", "/SubmitForm", "/Rendition")
+#: Ações que LEVAM PARA FORA do arquivo: site, outro arquivo, arquivo
+#: embutido. Num modelo que um terceiro manda para outra pessoa abrir, são
+#: o caminho de uma página falsa. Ditas à parte ("link"), porque o motivo
+#: que a pessoa lê é outro.
+_PARA_FORA = ("/URI", "/GoToR", "/GoToE")
+
+
+class _ParaFora(Exception):
+    pass
+
+
+def _campos_ativos(campos, fundo: int = 0) -> bool:
+    """Algum campo do formulário (ou filho dele) tem ação própria? O script
+    de um campo mora no CAMPO, não no desenho dele na página."""
+    if fundo > 12:
+        return True
+    for campo in campos or ():
+        campo = campo.get_object()
+        if "/AA" in campo:
+            return True
+        acao = campo.get("/A")
+        if acao is not None and _acao_ativa(acao):
+            return True
+        if _campos_ativos(campo.get("/Kids"), fundo + 1):
+            return True
+    return False
 
 
 def _acao_ativa(acao, fundo: int = 0) -> bool:
@@ -34,10 +60,14 @@ def _acao_ativa(acao, fundo: int = 0) -> bool:
             return False
         if str(acao.get("/S")) in _ACOES or "/JS" in acao:
             return True
+        if str(acao.get("/S")) in _PARA_FORA:
+            raise _ParaFora
         proxima = acao.get("/Next")
         if isinstance(proxima, list):
             return any(_acao_ativa(p, fundo + 1) for p in proxima)
         return proxima is not None and _acao_ativa(proxima, fundo + 1)
+    except _ParaFora:
+        raise
     except Exception:  # noqa: BLE001
         # NÃO DEU PARA LER A AÇÃO: na dúvida, é ativa. Quem pergunta por
         # isto vai entregar o arquivo a outra pessoa.
@@ -53,8 +83,14 @@ def _conteudo_ativo(leitor, total: int) -> str:
     Procurar a palavra nos bytes não serviria: o conteúdo pode estar em
     fluxo comprimido.
     """
+    # SÓ SE AFIRMA DO QUE SE OLHOU INTEIRO: com mais páginas do que as que
+    # são percorridas, a resposta é "não sei".
+    if total > PAGINAS:
+        return "ilegivel"
     try:
         raiz = leitor.trailer["/Root"].get_object()
+        if "/AF" in raiz:
+            return "embutido"
         nomes = raiz.get("/Names")
         nomes = nomes.get_object() if nomes is not None else {}
         if "/JavaScript" in nomes:
@@ -70,8 +106,14 @@ def _conteudo_ativo(leitor, total: int) -> str:
             if not isinstance(alvo, list):
                 return "script" if _acao_ativa(alvo) else ""
         formulario = raiz.get("/AcroForm")
-        if formulario is not None and "/XFA" in formulario.get_object():
-            return "script"
+        if formulario is not None:
+            formulario = formulario.get_object()
+            # /XFA é formulário com programa dentro; /CO é a ordem de
+            # CÁLCULO, que só existe para rodar script de campo.
+            if "/XFA" in formulario or "/CO" in formulario:
+                return "script"
+            if _campos_ativos(formulario.get("/Fields")):
+                return "script"
         for i in range(min(total, PAGINAS)):
             pagina = leitor.pages[i]
             if "/AA" in pagina:
@@ -88,6 +130,8 @@ def _conteudo_ativo(leitor, total: int) -> str:
                     return "script"
     except MemoryError:
         raise
+    except _ParaFora:
+        return "link"
     except Exception:  # noqa: BLE001
         return "ilegivel"
     return ""

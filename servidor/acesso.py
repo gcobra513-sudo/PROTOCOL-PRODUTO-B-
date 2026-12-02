@@ -268,6 +268,7 @@ class Portao:
                     ("sessoes", "conta_serie", "TEXT NOT NULL DEFAULT ''"),
                     ("sessoes", "destino_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("codigos", "destino_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("codigos", "link_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("erradas", "origem_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("erradas", "codigo_id", "INTEGER NOT NULL DEFAULT 0")):
                 tem = {l[1] for l in cx.execute(f"PRAGMA table_info({tabela})")}
@@ -578,6 +579,83 @@ class Portao:
     def marcar_destino(self, email: str) -> str:
         """O marcador de um e-mail de destino. Um jeito só de calcular."""
         return self.marcar("destino|" + (email or "").strip().casefold())
+
+    # ------------------------------------------------------- o link de entrada
+    #
+    # O CÓDIGO TEM SEIS DÍGITOS, e por isso precisa de teto de erradas — e o
+    # teto é o que deixa um estranho trancar alguém de fora (auditoria de
+    # 01/12/2026: de um endereço, depois de quatro). O LINK leva um segredo
+    # de 256 bits: não se adivinha, então NÃO TEM TETO POR CPF e ninguém o
+    # tranca. Quem chuta só gasta a cota do próprio endereço. Decidido em
+    # 02/12/2026.
+    #
+    # É O MESMO PEDIDO, com duas chaves: o segredo fica na linha do código,
+    # vale o mesmo tempo, e usar um mata o outro. Só o hash é guardado.
+
+    def criar_link(self, entidade: str, cpf: str, codigo: str) -> str:
+        """O segredo do link para ESTE código, que acabou de ser emitido.
+        Quem chama é a rota que manda o e-mail. "" se o código já não vale."""
+        segredo = secrets.token_urlsafe(32)
+        with self._conectar() as cx:
+            feito = cx.execute(
+                "UPDATE codigos SET link_hash = ? WHERE entidade = ? AND "
+                "cpf_hash = ? AND codigo_hash = ? AND usado_em IS NULL",
+                (self.marcar("link|" + segredo), entidade,
+                 self.marcar_cpf(cpf), self.marcar(codigo))).rowcount
+        return segredo if feito else ""
+
+    def entrar_por_link(self, entidade: str, segredo: str,
+                        origem: str | None = None) -> str:
+        """Abre a sessão de quem trouxe o segredo do link. Uma vez só.
+
+        A resposta para segredo errado, vencido, usado ou de outro sindicato
+        é a MESMA. Conta a tentativa por origem, como `conferir` — e nada
+        por CPF: não há CPF neste pedido, e é esse o ponto.
+        """
+        agora = _agora()
+        nao_vale = CodigoInvalido("este link não vale mais; peça outro código")
+        with self._conectar() as cx:
+            cx.execute("BEGIN IMMEDIATE")
+            if origem is not None:
+                origem_hash = self.marcar(origem)
+                feitas = self._contar(
+                    cx,
+                    "SELECT COUNT(*) FROM conferencias "
+                    "WHERE origem_hash = ? AND criado_em >= ?",
+                    (origem_hash, _iso(agora - dt.timedelta(hours=1))),
+                )
+                if feitas >= self._por_origem * TENTATIVAS_DO_CODIGO:
+                    cx.execute("COMMIT")
+                    raise ExcessoDeTentativas(
+                        "muitas tentativas desta conexão na última hora")
+                cx.execute(
+                    "INSERT INTO conferencias (origem_hash, criado_em) "
+                    "VALUES (?, ?)", (origem_hash, _iso(agora)))
+            # Curto demais não é segredo nosso: nem consulta.
+            linha = None
+            if isinstance(segredo, str) and 40 <= len(segredo) <= 64:
+                linha = cx.execute(
+                    "SELECT id, cpf_hash, destino_hash FROM codigos WHERE "
+                    "link_hash = ? AND entidade = ? AND usado_em IS NULL "
+                    "AND expira_em >= ? ORDER BY id DESC LIMIT 1",
+                    (self.marcar("link|" + segredo), entidade, _iso(agora)),
+                ).fetchone()
+            if linha is None:
+                cx.execute("COMMIT")
+                raise nao_vale
+            ident, cpf_hash, destino_hash = linha
+            token = secrets.token_urlsafe(32)
+            cx.execute("UPDATE codigos SET usado_em = ? WHERE id = ?",
+                       (_iso(agora), ident))
+            cx.execute(
+                "INSERT INTO sessoes "
+                "(token_hash, entidade, cpf_hash, criado_em, expira_em, "
+                "destino_hash) VALUES (?, ?, ?, ?, ?, ?)",
+                (self.marcar(token), entidade, cpf_hash, _iso(agora),
+                 _iso(agora + dt.timedelta(hours=HORAS_DA_SESSAO)),
+                 destino_hash or ""))
+            cx.execute("COMMIT")
+        return token
 
     def anotar_destino(self, entidade: str, cpf: str, codigo: str,
                        destino: str) -> None:

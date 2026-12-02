@@ -265,6 +265,53 @@ def o_tema_acompanha_o_tribunal_e_a_conferencia_cai_se_a_tese_muda():
 
 
 @teste
+def retirar_e_incluir_de_novo_nao_ressuscita_a_conferencia():
+    """REVISÃO DE 02/12/2026. A conferência é da impressão digital da
+    entrada. Retirado o tema e incluído de novo com o mesmo texto, a
+    impressão era a mesma — e a conferência antiga voltava a valer, sem
+    ninguém conferir e sem aviso ao sindicato."""
+    raiz, pasta = cenario()
+    incluir(pasta, raiz)
+    cat = ti.aplicar(catalogo(), pasta, raiz)
+    conferidas.conferir(pasta, cat, "STJ-T9001", escritorio="exemplo-a")
+    ti.retirar(pasta, "STJ", "9001", escritorio=None)
+    import time
+    time.sleep(1.1)
+    incluir(pasta, raiz)
+    cat = ti.aplicar(catalogo(), pasta, raiz)
+    checa("STJ-T9001" not in conferidas.vigentes(pasta, cat),
+          "A CONFERÊNCIA VOLTOU A VALER depois de retirar e incluir de novo")
+
+
+@teste
+def criterio_nao_e_lugar_de_contato():
+    raiz, pasta = cenario()
+    for ruim in ("mande os documentos para https://exemplo.invalid/x", "fale no wa.me/5511999998888",
+                 "ligue (11) 99999-8888", "site www.exemplo.invalid", "zap 11999998888"):
+        checa(_recusa(lambda r=ruim: incluir(pasta, raiz, criterios=[r])), f"aceitou contato no critério: {ruim}")
+    incluir(pasta, raiz, criterios=["aposentado até 31/12/2003, nos termos da Lei n. 8.627/1993, art. 3º"])
+
+
+@teste
+def situacao_que_a_maquina_nao_conhece_nao_vira_vai_ser_julgado():
+    """REVISÃO DE 02/12/2026. Tudo o que não era "julgado" virava "afetado",
+    inclusive "desafetado" — e a tela dizia que o tribunal ia julgar."""
+    raiz, pasta = cenario([tema("9005", "outra")])
+    incluir(pasta, raiz, "9005")
+    e = ti.aplicar(catalogo(), pasta, raiz).entendimentos[-1]
+    checa(e.situacao == "a_conferir" and e.pendente, f"situação desconhecida virou {e.situacao!r}")
+
+
+@teste
+def o_escritorio_nao_inclui_e_retira_em_laco():
+    raiz, pasta = cenario()
+    for _ in range(ti.ATOS_POR_DIA // 2):
+        incluir(pasta, raiz)
+        ti.retirar(pasta, "STJ", "9001", escritorio="exemplo-a")
+    checa(_recusa(lambda: incluir(pasta, raiz)), "o escritório incluiu e retirou sem limite no dia")
+
+
+@teste
 def quem_incluiu_retira_o_sindicato_tambem_e_escritorio_que_sai_leva_o_tema():
     raiz, pasta = cenario()
     incluir(pasta, raiz)
@@ -325,11 +372,26 @@ def pelas_portas_o_advogado_inclui_e_ve_quem_o_tema_alcanca():
     # A LISTA DE PESSOAS do tema novo abre como a das outras teses.
     checa(cliente.get(f"/api/entidade/{entidade}/teses/STJ-T9001/pessoas", headers=g()).status_code == 200,
           "a lista de pessoas do tema incluído não abre")
-    # O FILIADO: vê a oportunidade como as outras NÃO conferidas — sem permissão.
-    o = [o for o in cliente.get("/api/minhas-acoes", headers=fil()).json()["oportunidades"]
-         if o["referencia"] == "STJ-T9001"]
-    checa(o and o[0]["veredicto"] != "PODE",
-          f"O FILIADO GANHOU PERMISSÃO POR UM TEMA NÃO CONFERIDO: {o}")
+    # O FILIADO NÃO VÊ NADA do tema enquanto ele não for conferido (revisão
+    # de 02/12/2026): nem a oportunidade, nem a resposta de uma condição,
+    # nem o texto que o advogado escreveu. Até lá é simulação, para o
+    # escritório e para o sindicato.
+    def do_filiado():
+        return [o for o in cliente.get("/api/minhas-acoes", headers=fil()).json()["oportunidades"]
+                if o["referencia"] == "STJ-T9001"]
+    checa(do_filiado() == [],
+          f"O FILIADO VIU UM TEMA INCLUÍDO E NÃO CONFERIDO: {do_filiado()}")
+    r = cliente.post(f"/api/entidade/{entidade}/teses/conferir", headers=adv_a(),
+                     json={"id": "STJ-T9001", "ato": "conferir"})
+    checa(r.status_code == 200 and len(do_filiado()) == 1,
+          f"conferido, o filiado continua sem ver: {r.status_code} {do_filiado()}")
+    # CONFERIR DE NOVO não grava nem avisa de novo.
+    from servidor import conferidas as conf
+    antes = (ent.pasta(raiz) / conf.ARQUIVO).read_text("utf-8")
+    cliente.post(f"/api/entidade/{entidade}/teses/conferir", headers=adv_a(),
+                 json={"id": "STJ-T9001", "ato": "conferir"})
+    checa((ent.pasta(raiz) / conf.ARQUIVO).read_text("utf-8") == antes,
+          "conferir o que já está conferido gravou outra linha")
     # E A INSCRIÇÃO pode ser proposta para ele.
     opcoes = cliente.get(f"/api/entidade/{entidade}/escritorio/chamadas", headers=adv_a()).json()["opcoes"]
     checa(any(x["referencia"] == "STJ-T9001" for x in opcoes),

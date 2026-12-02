@@ -398,8 +398,15 @@ def avisar_donos(pasta_entidade: pathlib.Path, *, nome: str,
         except Exception:  # noqa: BLE001
             falharam += 1
             continue
-        _anexar(pasta_entidade, {"evento": DONO_AVISADO, "quando": _agora(),
-                                 "cpf": cpf, "para": pedido["para"]})
+        # COM O APAGAMENTO PARADO, E OLHANDO DE NOVO: o e-mail levou
+        # segundos, e quem pediu para sair nesse meio não volta ao arquivo
+        # pela anotação (revisão de 02/12/2026).
+        with deposito.travada(pasta_entidade, deposito.TRAVA_DO_APAGAMENTO):
+            ainda = estado(pasta_entidade).pendentes.get(cpf)
+            if ainda and ainda.get("para") == pedido["para"]:
+                _anexar(pasta_entidade, {
+                    "evento": DONO_AVISADO, "quando": _agora(),
+                    "cpf": cpf, "para": pedido["para"]})
         sairam += 1
     return sairam, falharam
 

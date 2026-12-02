@@ -337,6 +337,59 @@ def pdf_com_conteudo_ativo_e_recusado():
     checa(r.status_code == 422, f"aceitou PDF com arquivo embutido: {r.status_code}")
 
 
+@teste
+def o_detector_olha_campos_de_formulario_links_e_o_arquivo_inteiro():
+    """REVISÃO DE 02/12/2026. Três jeitos de passar pelo detector: script na
+    ação de um CAMPO de formulário (só o desenho do campo era olhado), link
+    para fora, e conteúdo depois da página 600 (só as primeiras eram lidas)."""
+    import io
+
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, DictionaryObject, NameObject,
+                               NumberObject, TextStringObject)
+
+    from servidor import pdf_isolado
+
+    def pdf(mexer, paginas=1):
+        w = PdfWriter()
+        for _ in range(paginas):
+            w.add_blank_page(width=200, height=200)
+        mexer(w)
+        b = io.BytesIO()
+        w.write(b)
+        return b.getvalue()
+
+    def js():
+        return DictionaryObject({NameObject("/S"): NameObject("/JavaScript"),
+                                 NameObject("/JS"): TextStringObject("app.alert(1)")})
+
+    def campo_com_script(w):
+        campo = DictionaryObject({
+            NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("nome"),
+            NameObject("/AA"): DictionaryObject({NameObject("/K"): js()})})
+        w._root_object[NameObject("/AcroForm")] = DictionaryObject({
+            NameObject("/Fields"): ArrayObject([w._add_object(campo)])})
+
+    def link_para_fora(w, pagina=0):
+        anot = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(50), NumberObject(50)]),
+            NameObject("/A"): DictionaryObject({NameObject("/S"): NameObject("/URI"),
+                                                NameObject("/URI"): TextStringObject("https://exemplo.invalid/")})})
+        w.pages[pagina][NameObject("/Annots")] = ArrayObject([w._add_object(anot)])
+
+    checa(pdf_isolado.abrir(pdf(campo_com_script)).ativo != "",
+          "PASSOU script na ação de um campo de formulário")
+    checa(pdf_isolado.abrir(pdf(link_para_fora)).ativo != "", "PASSOU link para fora")
+    checa(pdf_isolado.abrir(pdf(lambda w: None)).ativo == "", "PDF limpo foi acusado")
+    # MODELO DE PROCURAÇÃO NÃO TEM DEZENAS DE PÁGINAS: o que não dá para
+    # olhar inteiro não é aceito.
+    cliente, ent, raiz = _cenario("demo-proc-5")
+    r = _enviar(cliente, "demo-proc-5", te._de(cliente, te.ADV_A, "demo-proc-5"),
+                pdf(lambda w: None, paginas=proc.PAGINAS_NO_MAXIMO + 1))
+    checa(r.status_code == 422 and "página" in r.text, f"aceitou modelo comprido: {r.status_code} {r.text[:120]}")
+
+
 def main() -> int:
     print("=" * 70)
     print("PROCURAÇÃO — o modelo do escritório, liberado pelo sindicato")

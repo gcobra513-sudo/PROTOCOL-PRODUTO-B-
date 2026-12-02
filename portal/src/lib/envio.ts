@@ -143,6 +143,27 @@ export async function conferirCodigo(
   return { token: d.token, nome: d.nome ?? "" };
 }
 
+/** O SEGREDO DO LINK DE ENTRADA, se o endereço o traz depois do "#".
+ *
+ *  O e-mail do código leva um link `…?entidade=x#entrar=<segredo>`. A parte
+ *  depois do "#" não é mandada ao servidor pelo navegador — então o segredo
+ *  não fica em log de acesso. Quem lê é esta função, e quem chama o APAGA
+ *  do endereço em seguida, para não sobrar no histórico nem num print. */
+export function segredoDoLink(hash?: string): string {
+  const bruto = hash ?? (typeof window === "undefined" ? "" : window.location.hash);
+  const achado = /^#entrar=([A-Za-z0-9_-]{40,64})$/.exec(bruto);
+  return achado ? achado[1]! : "";
+}
+
+/** Entra com o segredo do link. Uma vez só: o servidor o gasta. */
+export async function entrarPeloLink(
+  entidade: string,
+  segredo: string,
+): Promise<{ token: string; nome: string }> {
+  const d = await pedir("/api/acesso/link", { entidade, segredo });
+  return { token: d.token, nome: d.nome ?? "" };
+}
+
 // ------------------------------------------------------------- a conta
 //
 // O filiado cria a própria conta, com o e-mail dele e uma senha. A conta

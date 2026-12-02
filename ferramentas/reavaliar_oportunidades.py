@@ -104,9 +104,9 @@ def main() -> int:
 
     from servidor import temas_incluidos
 
-    catalogo = conferidas.aplicar(
+    catalogo = conferidas.estrito(
         temas_incluidos.aplicar(catalogo, ent.pasta(raiz), raiz),
-        ent.pasta(raiz))
+        ent.pasta(raiz), raiz)
     if not catalogo.assinatura:
         # Entidade sem categoria contratada não tem o que avaliar, e isto é
         # estado legítimo — não há ação nem entendimento dela aqui dentro.

@@ -924,7 +924,14 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # É o terceiro. A pessoa continua podendo PEDIR — a rota não a
         # recusa —, só não há a quem entregar. E a simetria desta resposta é
         # a mesma que impede o portão de virar consulta de filiação.
-        if destino is not None and cfg.tem_banco:
+        #
+        # O MESMO TRABALHO PARA QUEM ESTÁ E PARA QUEM NÃO ESTÁ NO ROL
+        # (revisão de 02/12/2026). A resposta já era igual; o TEMPO não era:
+        # só para quem tinha destino o servidor consultava o banco e gravava
+        # no arquivo de acesso — dezenas de milissegundos que diziam, de
+        # fora, quem é filiado. Agora a consulta e as gravações acontecem
+        # nos dois casos, e só o envio (que já sai em fundo) difere.
+        if cfg.tem_banco:
             try:
                 if portao.marcar_cpf(cpf) in banco.tombstones(
                         cfg.banco_url, ent.apelido):
@@ -957,15 +964,28 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # fica no campo, para quem opera diagnosticar "não recebi o código".
         log.info("codigo pedido ent=%s cpf=%s destino=%s", ent.apelido,
                  marca, "sim" if destino is not None else "nao")
+        # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova. (E
+        # a gravação acontece também para quem não tem destino: ver acima.)
+        portao.anotar_destino(ent.apelido, cpf, codigo, destino or "")
         if destino is None:
+            if cfg.portal:
+                portao.criar_link(ent.apelido, cpf, codigo)
             return JSONResponse(resposta, status_code=202)
 
-        # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova.
-        portao.anotar_destino(ent.apelido, cpf, codigo, destino)
+        # O LINK DE ENTRADA, a segunda chave do mesmo pedido. O SEGREDO VAI
+        # DEPOIS DO "#": o navegador não manda essa parte ao servidor, então
+        # ele não fica em log de acesso nem em cabeçalho de origem. Só existe
+        # com o endereço do portal configurado.
+        link = ""
+        if cfg.portal:
+            segredo = portao.criar_link(ent.apelido, cpf, codigo)
+            if segredo:
+                link = (f"{cfg.portal.split('#')[0].split('?')[0]}"
+                        f"?entidade={ent.apelido}#entrar={segredo}")
 
         try:
             _despachar(lambda: correio.enviar(
-                destino, codigo, ent.nome, MINUTOS_DO_CODIGO))
+                destino, codigo, ent.nome, MINUTOS_DO_CODIGO, link))
         except Exception as falha:  # noqa: BLE001
             # FALHA DE ENTREGA NÃO VIRA STATUS, e isto é a correção de um
             # oráculo de filiação.
@@ -996,6 +1016,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
         if cfg.modo_ensaio:
             resposta["codigo_do_ensaio"] = codigo
+            if link:
+                resposta["link_do_ensaio"] = link
             resposta["ensaio"] = (
                 "MODO ENSAIO: o código vem na resposta. Não use com dados de "
                 "pessoas reais."
@@ -1074,6 +1096,33 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(429, str(e)) from None
         except acesso.CodigoInvalido as e:
             raise _problema(401, str(e)) from None
+        return _sem_lembranca(pedido, {"token": token,
+                                       "entidade": ent.apelido,
+                                       "nome": ent.nome})
+
+    @app.post("/api/acesso/link")
+    def entrar_pelo_link(corpo: dict, pedido: Request):
+        """Entra quem trouxe o SEGREDO do link que foi no e-mail do código
+        (`acesso.entrar_por_link`). Uma vez só.
+
+        POST, E O SEGREDO NO CORPO: o portal o tira do endereço (da parte
+        depois do "#") e só o manda quando a pessoa aperta "Entrar" — um
+        leitor de e-mail que abre links sozinho não gasta o link de ninguém.
+        Segredo errado, vencido, usado e sindicato errado respondem IGUAL.
+        """
+        nao_vale = _problema(401, "este link não vale mais; peça outro código")
+        try:
+            ent = _entidade(str(corpo.get("entidade", "")))
+        except HTTPException:
+            raise nao_vale from None
+        try:
+            token = portao.entrar_por_link(
+                ent.apelido, str(corpo.get("segredo") or ""),
+                _origem(pedido, cfg))
+        except acesso.ExcessoDeTentativas as e:
+            raise _problema(429, str(e)) from None
+        except acesso.CodigoInvalido:
+            raise nao_vale from None
         return _sem_lembranca(pedido, {"token": token,
                                        "entidade": ent.apelido,
                                        "nome": ent.nome})
@@ -1417,11 +1466,23 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # A SESSÃO DE NOVO, com o apagamento parado: quem pediu para
             # sair enquanto o arquivo subia não deixa documento para trás.
             _sessao_de(pedido, aceita_nao_verificada=True)
+            # O ARQUIVO ANTES DA LINHA (revisão de 02/12/2026). Na ordem
+            # inversa havia um instante — ou, se a gravação do arquivo
+            # falhasse, um estado permanente — em que o pedido NOVO apontava
+            # para o documento ANTIGO: quem tomasse a conta não verificada
+            # de alguém era conferido contra o documento verdadeiro dela. O
+            # gestor só abre o que tem linha; a linha só nasce com o arquivo
+            # já trocado.
+            ja = contas.de(ent.apelido, dele)
+            if ja is None or ja.verificada:
+                raise _problema(409, "esta conta já está verificada")
+            guarda = cofres.padrao(cfg.raiz)
+            guarda.guardar_identidade(ent, dele, corpo)
             try:
                 contas.pedir_identidade(ent.apelido, dele, leitura)
             except contas_.Recusa:
+                guarda.soltar_identidade(ent, dele)
                 raise _problema(409, "esta conta já está verificada") from None
-            cofres.padrao(cfg.raiz).guardar_identidade(ent, dele, corpo)
         _auditar(ent, "pedir_verificacao", quem_hash=sessao.cpf_hash)
         _avisar_os_gestores_da_fila(ent)
         return {"situacao": "esperando"}
@@ -3525,6 +3586,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         "script": "o arquivo tem script ou ação automática dentro",
         "abrir": "o arquivo executa uma ação ao ser aberto",
         "embutido": "o arquivo tem outro arquivo embutido",
+        "link": "o arquivo tem link para um site ou para outro arquivo",
         "ilegivel": "não deu para conferir o que o arquivo tem dentro",
     }
 
@@ -3588,12 +3650,24 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         pasta = ent.pasta(cfg.raiz)
         if not corpo or not validacao.parece_pdf(corpo):
             raise _problema(422, "envie o modelo em PDF")
+        # A COTA DO DIA ANTES DE ABRIR O ARQUIVO: abrir custa um processo e
+        # até vinte segundos, e são dois ao mesmo tempo para o servidor
+        # inteiro — os mesmos que leem o documento do filiado.
+        if procuracoes.enviados_no_dia(pasta, dele.id, procuracoes._hoje()) \
+                >= procuracoes.ENVIOS_POR_DIA:
+            raise _problema(422, "este escritório já enviou modelos demais "
+                                 "hoje; tente amanhã")
         aberto = pdf_isolado.abrir(corpo)
         if not aberto.abre or aberto.sem_pypdf:
             # SEM CONSEGUIR ABRIR NÃO HÁ COMO CONFERIR — e este arquivo vai
             # para o filiado. Aqui a dúvida recusa.
             raise _problema(422, "não conseguimos abrir o arquivo. Ele pode "
                                  "estar corrompido ou protegido por senha.")
+        if aberto.paginas > procuracoes.PAGINAS_NO_MAXIMO:
+            raise _problema(
+                422, f"um modelo de procuração tem até "
+                     f"{procuracoes.PAGINAS_NO_MAXIMO} páginas; este tem "
+                     f"{aberto.paginas}")
         if aberto.ativo:
             raise _problema(
                 422, "este PDF não pode ser usado como modelo: "
@@ -4256,16 +4330,18 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _sessao_de(pedido)
         ato = str(corpo.get("ato") or "")
         ident = str(corpo.get("id") or "")[:80]
+        # O PAPEL ANTES DA CRÍTICA AO PEDIDO: quem não é gestor nem do
+        # escritório recebe 403, e não um comentário sobre o que mandou.
+        dele = None
+        try:
+            ent, dele = _do_escritorio(apelido, pedido)
+        except HTTPException:
+            ent = _gestor_de(apelido, pedido)
         if ato not in ("conferir", "desfazer"):
             raise _problema(422, "pedido que não existe")
-        dele = None
-        if ato == "desfazer":
-            try:
-                ent = _gestor_de(apelido, pedido)
-            except HTTPException:
-                ent, dele = _do_escritorio(apelido, pedido)
-        else:
-            ent, dele = _do_escritorio(apelido, pedido)
+        if ato == "conferir" and dele is None:
+            raise _problema(403, "quem confere a tese é o advogado do "
+                                 "escritório")
         quem = _sessao_de(pedido).cpf_hash
         _auditar(ent, f"tese_{ato}"[:40], quem_hash=quem)
         pasta = ent.pasta(cfg.raiz)
@@ -4276,9 +4352,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 conferidas.desfazer(pasta, ident,
                                     escritorio=dele.id if dele else None)
                 return {"id": ident, "conferida": False}
-            conferidas.conferir(pasta, catalogo, ident, escritorio=dele.id)
+            feito = conferidas.conferir(pasta, catalogo, ident,
+                                        escritorio=dele.id)
         except conferidas.Recusada as e:
             raise _problema(422, str(e)) from None
+        if feito.get("ja_estava"):
+            return {"id": ident, "conferida": True}
         log.info("tese conferida ent=%s id=%s escritorio=%s",
                  ent.apelido, ident, dele.id)
         # O GESTOR É AVISADO: a partir de agora os filiados alcançados leem

@@ -771,6 +771,11 @@ def _rodar(a: argparse.Namespace, pasta: pathlib.Path, estado: dict) -> int:
         # A EXCEÇÃO: onde os documentos moram. Ver `do_cofre`.
         **do_cofre(os.environ),
         "PROTOCOL_MODO_ENSAIO": "1",
+        # OUTRA EXCEÇÃO: o endereço público do portal, se quem sobe a
+        # demonstração o disser. Só serve para montar o link de entrada que
+        # acompanha o código — e a demonstração não manda e-mail a ninguém.
+        **({"PROTOCOL_PORTAL": os.environ["PROTOCOL_PORTAL"]}
+           if os.environ.get("PROTOCOL_PORTAL") else {}),
         # O CATÁLOGO FICTÍCIO: uma carreira e uma ação inventadas, para a
         # demonstração ter quem pode. O servidor só o aceita em modo ensaio.
         "PROTOCOL_CATEGORIAS_DA_DEMONSTRACAO": str(

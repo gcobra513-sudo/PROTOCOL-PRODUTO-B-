@@ -36,7 +36,7 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
     `base` é `(registros, lidos)` de quem JÁ buscou a base inteira e não
     quer que ela seja buscada de novo.
     """
-    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
+    catalogo = conferidas.para_simular(ent, raiz, ambiente)
     pasta = ent.pasta(raiz)
     if base is not None:
         registros, lidos = base
@@ -182,7 +182,7 @@ def pessoas_da_tese(ent, raiz: pathlib.Path, tese_id: str, *,
     """Quem esta tese alcança na base deste sindicato: `[{cpf, nome, como}]`.
     `None` se a tese não é do catálogo dele. Quem chama decide QUEM pode ver
     QUAIS nomes — aqui sai a lista inteira."""
-    catalogo = conferidas.do_sindicato(ent, raiz, ambiente)
+    catalogo = conferidas.para_simular(ent, raiz, ambiente)
     if tese_id not in {t.id for t in teses.do_catalogo(catalogo)}:
         return None
     pasta = ent.pasta(raiz)
