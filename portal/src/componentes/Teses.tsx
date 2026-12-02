@@ -136,6 +136,16 @@ export function Teses({
                 ) : t.tipo === "tema" ? (
                   <p>Ainda não há tese fixada.</p>
                 ) : null}
+                {t.condicoes?.length ? (
+                  <p>
+                    <strong className="text-tinta">Condições que a máquina aplica:</strong> {t.condicoes.join("; ")}.
+                  </p>
+                ) : null}
+                {t.criterios?.length ? (
+                  <p>
+                    <strong className="text-tinta">Critérios a conferir caso a caso:</strong> {t.criterios.join("; ")}.
+                  </p>
+                ) : null}
                 <div className="grid gap-2 sm:grid-cols-3">
                   {[
                     [t.conferida ? "podem" : "poderiam", t.poderiam],

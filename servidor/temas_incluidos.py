@@ -103,13 +103,38 @@ def vigentes(pasta: pathlib.Path) -> dict[tuple[str, str], dict]:
             if r.get("ato") == "incluido" and r.get("escritorio") in parceiros}
 
 
-def _criterios(brutos) -> tuple[str, ...]:
+def _condicoes(brutas) -> tuple[tuple[str, str], ...]:
+    """As condições que a máquina aplica (`entendimentos.CONDICOES`), como
+    vieram da tela: `{"situacao": [...], "aposentadoria_ate": "AAAA-MM-DD"}`.
+    Valor vazio é "sem esta condição". A conferência é a do catálogo."""
+    if brutas in (None, ""):
+        return ()
+    if not isinstance(brutas, dict):
+        raise Recusado("as condições vieram fora da forma")
+    pares = []
+    for chave, valor in brutas.items():
+        if isinstance(valor, (list, tuple)):
+            valor = ",".join(str(v).strip() for v in valor if str(v).strip())
+        valor = str(valor or "").strip()
+        if valor:
+            pares.append((str(chave), valor))
+    pares = tuple(sorted(pares))
+    erros = entendimentos._conferir_condicoes(
+        entendimentos.Entendimento(id="a condição", condicoes=pares))
+    if erros:
+        raise Recusado("; ".join(e.split(": ", 1)[-1] for e in erros))
+    return pares
+
+
+def _criterios(brutos, *, pode_vazio: bool = False) -> tuple[str, ...]:
     if not isinstance(brutos, (list, tuple)):
         raise Recusado("diga os critérios, um por linha")
     limpos = [" ".join(str(c).split(" ")).strip() for c in brutos]
     if any("\n" in c or "\r" in c for c in limpos):
         raise Recusado("cada critério é uma linha só")
     limpos = [c for c in limpos if c]
+    if not limpos and pode_vazio:
+        return ()
     if not limpos:
         raise Recusado("escreva ao menos um critério: sem ele a máquina não "
                        "tem contra o que dizer que alguém se enquadra")
@@ -143,7 +168,7 @@ def _do_tribunal(raiz: pathlib.Path, tribunal: str, numero: str):
 
 def incluir(pasta: pathlib.Path, raiz: pathlib.Path, catalogo, *,
             tribunal: str, numero: str, categoria: str, criterios,
-            escritorio: str) -> dict:
+            escritorio: str, condicoes=None) -> dict:
     if escritorios.por_id(pasta, escritorio) is None:
         raise Recusado("este escritório não está no cadastro do sindicato")
     lido = _do_tribunal(raiz, tribunal, numero)
@@ -157,8 +182,14 @@ def incluir(pasta: pathlib.Path, raiz: pathlib.Path, catalogo, *,
     if categoria not in catalogo.categorias:
         raise Recusado("escolha uma das carreiras que este sindicato "
                        "contratou")
+    aplicadas = _condicoes(condicoes)
     registro = {"ato": "incluido", "tribunal": tribunal, "numero": numero,
-                "categoria": categoria, "criterios": list(_criterios(criterios)),
+                "categoria": categoria,
+                # Com condição marcada já há contra o que conferir: o
+                # critério em texto deixa de ser obrigatório.
+                "criterios": list(_criterios(criterios,
+                                             pode_vazio=bool(aplicadas))),
+                "condicoes": [list(par) for par in aplicadas],
                 "escritorio": escritorio, "quando": _agora()}
     with deposito.travada(pasta, TRAVA):
         ja = vigentes(pasta)
@@ -223,6 +254,9 @@ def _entendimento(r: dict, lido) -> entendimentos.Entendimento:
         questao=lido.questao, tese=lido.tese if decidido else "",
         trilha="ajuizar", efeito="",
         criterios=tuple(str(c) for c in r.get("criterios") or ()),
+        condicoes=tuple(sorted(
+            (str(par[0]), str(par[1])) for par in r.get("condicoes") or ()
+            if isinstance(par, (list, tuple)) and len(par) == 2)),
         # A fonte é a leitura do próprio tribunal — dita como é, sem montar
         # endereço de página que ninguém conferiu.
         fonte=(f"{lido.tribunal}, Tema {lido.numero} — texto lido do arquivo "

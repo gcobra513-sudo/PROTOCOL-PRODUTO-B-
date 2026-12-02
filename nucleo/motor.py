@@ -465,6 +465,90 @@ def _avaliar_executar(
     )
 
 
+def _condicoes(fatos: Fatos, e: ent.Entendimento, j: _Juizo) -> None:
+    """As condições do tema que a máquina confere contra o cadastro.
+
+    TRÊS RESPOSTAS, e a do meio é a que importa:
+
+        cumpre              -> nada: segue
+        o dado FALTA        -> FALTA, com dono. Não sabemos — e não saber
+                               não é "pode" nem "não pode"
+        não cumpre          -> NAO_PODE, com o motivo. É resposta
+
+    PENSIONISTA E DATA DE APOSENTADORIA: a data que conta é a do instituidor
+    da pensão, que o cadastro não traz. Não é a pessoa que responde sozinha:
+    vai para conferência.
+    """
+    rotulo = e.rotulo
+    for chave, valor in e.condicoes:
+        if chave == "situacao":
+            aceitas = [s.strip() for s in valor.split(",") if s.strip()]
+            dela = fatos.situacao.strip()
+            if not dela:
+                j.falta_saber(
+                    pendencia.VOCE,
+                    "a situação (ativo, aposentado ou pensionista)",
+                    dito(
+                        f"{rotulo} vale para {' ou '.join(aceitas)}, e a "
+                        f"situação da pessoa não está no cadastro",
+                        f"{rotulo} vale para {' ou '.join(aceitas)}, e a "
+                        f"sua situação não está no cadastro",
+                    ))
+            elif dela not in aceitas:
+                j.impede(dito(
+                    f"{rotulo} vale para {' ou '.join(aceitas)}, e a pessoa "
+                    f"consta como {dela}",
+                    f"{rotulo} vale para {' ou '.join(aceitas)}, e você "
+                    f"consta como {dela}",
+                ))
+            continue
+        o_que, limite = chave.rsplit("_", 1)
+        dia = f"{valor[8:10]}/{valor[5:7]}/{valor[:4]}"
+        if o_que == "aposentadoria":
+            nome, dela = "a data da aposentadoria", fatos.data_aposentadoria
+            if fatos.situacao.strip() == "ativo":
+                j.impede(dito(
+                    f"{rotulo} é para quem já se aposentou, e a pessoa "
+                    f"consta como ativa",
+                    f"{rotulo} é para quem já se aposentou, e você consta "
+                    f"como ativo",
+                ))
+                continue
+            if fatos.situacao.strip() == "pensionista":
+                j.falta_saber(
+                    pendencia.CONFERENCIA,
+                    "a data da aposentadoria de quem instituiu a pensão",
+                    dito(
+                        f"{rotulo} depende da data da aposentadoria, e para "
+                        f"pensionista a data é a de quem instituiu a pensão",
+                        f"{rotulo} depende da data da aposentadoria, e no "
+                        f"seu caso a data é a de quem instituiu a pensão",
+                    ))
+                continue
+        else:
+            nome, dela = "a data de ingresso no cargo", fatos.data_ingresso
+        if not ent.data_valida(dela.strip()):
+            j.falta_saber(
+                pendencia.VOCE, nome,
+                dito(
+                    f"{rotulo} depende de {nome}, que não está no cadastro",
+                    f"{rotulo} depende de {nome}, que não está no seu "
+                    f"cadastro",
+                ))
+            continue
+        fora = dela > valor if limite == "ate" else dela < valor
+        if fora:
+            quando = "até" if limite == "ate" else "a partir de"
+            verbo = ("aposentou-se" if o_que == "aposentadoria"
+                     else "ingressou")
+            j.impede(dito(
+                f"{rotulo} é para quem {verbo} {quando} {dia}, e a data da "
+                f"pessoa é {dela[8:10]}/{dela[5:7]}/{dela[:4]}",
+                f"{rotulo} é para quem {verbo} {quando} {dia}, e a sua data "
+                f"é {dela[8:10]}/{dela[5:7]}/{dela[:4]}",
+            ))
+
+
 def _avaliar_ajuizar(
     fatos: Fatos, e: ent.Entendimento, catalogo: ent.Catalogo
 ) -> Oportunidade:
@@ -530,6 +614,7 @@ def _avaliar_ajuizar(
                 ),
             )
 
+    _condicoes(fatos, e, j)
     _homologacao(e, j)
 
     if e.pendente:

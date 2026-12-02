@@ -454,7 +454,98 @@ def teste_a_falta_do_rol_diz_de_qual_acao_e_onde_se_resolve():
     print("  ok     a falta do rol nomeia a ação e diz onde se resolve")
 
 
+# ------------------------------------------------ condições que a máquina aplica
+
+def _com_condicoes(**condicoes):
+    """O catálogo com o Tema 1.410 conferido e com estas condições."""
+    import dataclasses
+
+    cat = catalogo(("STJ-T1410",))
+    return dataclasses.replace(cat, entendimentos=tuple(
+        dataclasses.replace(e, condicoes=tuple(sorted(condicoes.items())))
+        if e.id == "STJ-T1410" else e for e in cat.entendimentos))
+
+
+def _do_1410(f, cat):
+    return next(o for o in motor.avaliar(f, cat)
+                if o.trilha == motor.AJUIZAR and o.referencia == "STJ-T1410")
+
+
+def teste_a_condicao_que_a_pessoa_nao_cumpre_e_resposta_e_nao_duvida():
+    """DECISÃO DE 02/12/2026. Os critérios de um tema eram só texto para
+    gente ler: a máquina oferecia a tese a TODA a carreira. Agora o advogado
+    pode pôr condições que a máquina aplica — situação e datas."""
+    secao("condições do tema, aplicadas pela máquina")
+    quem = dict(tem_titulo=False, tem_acao_propria=False)
+    cat = _com_condicoes(situacao="aposentado,pensionista")
+    checa(_do_1410(fatos(situacao="aposentado", **quem), cat).veredicto == motor.PODE,
+          "aposentada, tese para aposentados: devia poder")
+    o = _do_1410(fatos(situacao="ativo", **quem), cat)
+    checa(o.veredicto == motor.NAO_PODE and any("ativ" in str(m) for m in o.motivos),
+          f"ativa, tese só para aposentados e pensionistas: {o.veredicto} {o.motivos}")
+    cat = _com_condicoes(aposentadoria_ate="2003-12-31")
+    checa(_do_1410(fatos(data_aposentadoria="2001-05-10", **quem), cat).veredicto == motor.PODE,
+          "aposentada antes do limite: devia poder")
+    o = _do_1410(fatos(data_aposentadoria="2018-06-30", **quem), cat)
+    checa(o.veredicto == motor.NAO_PODE and any("2003" in str(m) for m in o.motivos),
+          f"aposentada depois do limite: {o.veredicto} {o.motivos}")
+    o = _do_1410(fatos(situacao="ativo", data_aposentadoria="", **quem), cat)
+    checa(o.veredicto == motor.NAO_PODE, f"ativa, tese de quem se aposentou até 2003: {o.veredicto}")
+    cat = _com_condicoes(ingresso_desde="1995-01-01", ingresso_ate="1998-12-16")
+    checa(_do_1410(fatos(data_ingresso="1996-03-01", **quem), cat).veredicto == motor.PODE
+          and _do_1410(fatos(data_ingresso="1992-04-01", **quem), cat).veredicto == motor.NAO_PODE
+          and _do_1410(fatos(data_ingresso="2001-01-01", **quem), cat).veredicto == motor.NAO_PODE,
+          "o intervalo de ingresso não foi aplicado")
+    print("  ok     quem não cumpre a condição recebe a resposta, com o motivo")
+
+
+def teste_sem_o_dado_a_condicao_vira_falta_e_nunca_permissao():
+    """A DÚVIDA NÃO VIRA PERMISSÃO — nem recusa. Sem a data ou a situação no
+    cadastro, a máquina não sabe: pede o dado, a quem pode dá-lo."""
+    from nucleo import pendencia
+
+    quem = dict(tem_titulo=False, tem_acao_propria=False)
+    o = _do_1410(fatos(situacao="", **quem), _com_condicoes(situacao="aposentado"))
+    checa(o.veredicto == motor.FALTA and any(f.quem == pendencia.VOCE for f in o.falta),
+          f"sem a situação no cadastro: {o.veredicto} {o.falta}")
+    o = _do_1410(fatos(situacao="aposentado", data_aposentadoria="", **quem),
+                 _com_condicoes(aposentadoria_ate="2003-12-31"))
+    checa(o.veredicto == motor.FALTA and any("aposentadoria" in f.o_que for f in o.falta),
+          f"aposentada sem a data: {o.veredicto} {o.falta}")
+    o = _do_1410(fatos(data_ingresso="", **quem), _com_condicoes(ingresso_ate="1998-12-16"))
+    checa(o.veredicto == motor.FALTA, f"sem a data de ingresso: {o.veredicto}")
+    # PENSIONISTA e data de aposentadoria: a data é a do instituidor, que o
+    # cadastro não tem. Não é da pessoa responder sozinha: é conferência.
+    o = _do_1410(fatos(situacao="pensionista", data_aposentadoria="2001-01-01", **quem),
+                 _com_condicoes(aposentadoria_ate="2003-12-31"))
+    checa(o.veredicto == motor.FALTA and any(f.quem == pendencia.CONFERENCIA for f in o.falta),
+          f"pensionista com condição de data de aposentadoria: {o.veredicto} {o.falta}")
+    print("  ok     sem o dado, a condição é falta — com dono")
+
+
+def teste_condicao_torta_nao_entra_no_catalogo():
+    import dataclasses
+
+    e = next(x for x in catalogo().entendimentos if x.id == "STJ-T1410")
+    for ruim in ((("situacao", "desempregado"),), (("aposentadoria_ate", "31/12/2003"),),
+                 (("cor_dos_olhos", "azul"),), (("situacao", ""),),
+                 (("ingresso_desde", "2000-01-01"), ("ingresso_ate", "1999-01-01"))):
+        checa(entendimentos._conferir(dataclasses.replace(e, condicoes=ruim)) != [],
+              f"a autópsia aceitou a condição {ruim}")
+    checa(entendimentos._conferir(dataclasses.replace(
+        e, condicoes=(("aposentadoria_ate", "2003-12-31"), ("situacao", "aposentado")))) == [],
+        "a autópsia recusou condições boas")
+    ditas = entendimentos.condicoes_ditas(dataclasses.replace(
+        e, condicoes=(("aposentadoria_ate", "2003-12-31"), ("situacao", "aposentado,pensionista"))))
+    checa(len(ditas) == 2 and "31/12/2003" in " ".join(ditas) and "pensionista" in " ".join(ditas),
+          f"as condições não são ditas em palavras: {ditas}")
+    print("  ok     condição fora da lista fechada é recusada")
+
+
 TESTES.extend([
+    teste_a_condicao_que_a_pessoa_nao_cumpre_e_resposta_e_nao_duvida,
+    teste_sem_o_dado_a_condicao_vira_falta_e_nunca_permissao,
+    teste_condicao_torta_nao_entra_no_catalogo,
     teste_sem_titulo_ninguem_executa_nunca,
     teste_quem_tem_titulo_e_esta_no_rol_pode_executar,
     teste_quem_ja_executou_nao_executa_de_novo,

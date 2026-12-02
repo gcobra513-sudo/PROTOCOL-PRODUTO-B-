@@ -790,6 +790,10 @@ export interface Tese {
   pode_desfazer?: boolean;
   /** Por que não dá para conferir, nas palavras do servidor. */
   por_que_nao?: string;
+  /** Os critérios em texto, para conferir caso a caso. */
+  criterios?: string[];
+  /** As condições que a MÁQUINA aplica pessoa por pessoa, já em palavras. */
+  condicoes?: string[];
   /** Tema incluído pelo portal: o escritório que incluiu, e se quem olha
    *  pode retirá-lo. */
   incluida_por?: string;
@@ -1981,7 +1985,11 @@ export const baixarMinhaProcuracao = (token: string, acao: string) =>
 export const manterTema = (
   apelido: string, token: string,
   corpo:
-    | { ato: "incluir"; tribunal: string; numero: string; categoria: string; criterios: string[] }
+    | {
+        ato: "incluir"; tribunal: string; numero: string; categoria: string; criterios: string[];
+        /** `situacao` é lista; as datas são AAAA-MM-DD. Vazio = sem a condição. */
+        condicoes?: Record<string, string | string[]>;
+      }
     | { ato: "retirar"; tribunal: string; numero: string },
 ) => comSessao<{ id: string }>(`${ent(apelido)}/escritorio/temas`, token, "não foi possível gravar", corpo);
 
