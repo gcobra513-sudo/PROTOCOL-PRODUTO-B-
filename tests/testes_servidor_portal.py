@@ -220,6 +220,7 @@ class Cenario:
         cabecalho_do_cliente: str = "",
         origens: tuple[str, ...] = (),
         categorias: tuple[str, ...] = ("auditor-fiscal-receita-federal",),
+        portal: str = "",
     ) -> None:
         from fastapi.testclient import TestClient
 
@@ -240,6 +241,8 @@ class Cenario:
                 limite_por_origem or limite_de_emissoes or 500
             ),
         }
+        if portal:
+            ambiente["PROTOCOL_PORTAL"] = portal
         if proxies:
             ambiente["PROTOCOL_PROXIES_CONFIAVEIS"] = ",".join(proxies)
         if cabecalho_do_cliente:
@@ -662,6 +665,137 @@ def teste_quem_gastou_as_tentativas_pode_pedir_outro_codigo():
         pass
     checa(portao.conferir("demo-teste", CPF, novo, "dono"), "sem sessão")
     print("  ok     quem gastou as tentativas do código pede outro")
+
+
+def teste_o_link_do_email_abre_a_sessao_uma_vez():
+    """DECISÃO DE 02/12/2026. O código de seis dígitos precisa de teto de
+    erradas, e o teto é o que deixa um estranho trancar alguém de fora. O
+    e-mail passa a levar também um LINK de uso único, com um segredo que não
+    se adivinha: quem tem o e-mail entra por ele, sem depender do teto."""
+    from servidor import acesso
+
+    c = Cenario(limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    codigo = portao.emitir("demo-teste", CPF, "dono")
+    link = portao.criar_link("demo-teste", CPF, codigo)
+    checa(len(link) >= 40 and codigo not in link, f"o segredo do link é curto: {link!r}")
+    for errado, por_que in ((link[:-1] + ("A" if link[-1] != "A" else "B"), "segredo trocado"),
+                            ("", "vazio"), (codigo, "o código no lugar do segredo")):
+        try:
+            portao.entrar_por_link("demo-teste", errado, "dono")
+            checa(False, f"entrou com {por_que}")
+        except acesso.CodigoInvalido:
+            pass
+    try:
+        portao.entrar_por_link("outra-entidade", link, "dono")
+        checa(False, "o link de um sindicato abriu sessão em outro")
+    except acesso.CodigoInvalido:
+        pass
+    token = portao.entrar_por_link("demo-teste", link, "dono")
+    sessao = portao.abrir_sessao(token)
+    checa(sessao.entidade == "demo-teste" and sessao.cpf_hash == portao.marcar_cpf(CPF)
+          and not sessao.por_conta, f"a sessão do link não é a da pessoa: {sessao}")
+    for de_novo, por_que in ((lambda: portao.entrar_por_link("demo-teste", link, "dono"), "o link"),
+                             (lambda: portao.conferir("demo-teste", CPF, codigo, "dono"), "o código")):
+        try:
+            de_novo()
+            checa(False, f"{por_que} valeu depois de o link ter sido usado")
+        except acesso.CodigoInvalido:
+            pass
+    # E o contrário: usado o CÓDIGO, o link morre. E código novo mata o link velho.
+    codigo = portao.emitir("demo-teste", CPF, "dono")
+    link = portao.criar_link("demo-teste", CPF, codigo)
+    portao.conferir("demo-teste", CPF, codigo, "dono")
+    velho = portao.criar_link("demo-teste", CPF, portao.emitir("demo-teste", CPF, "dono"))
+    portao.emitir("demo-teste", CPF, "dono")
+    for morto in (link, velho):
+        try:
+            portao.entrar_por_link("demo-teste", morto, "dono")
+            checa(False, "link de código já usado ou substituído ainda valeu")
+        except acesso.CodigoInvalido:
+            pass
+    print("  ok     o link abre a sessão uma vez, e morre com o código")
+
+
+def teste_o_dono_entra_pelo_link_mesmo_com_o_cpf_trancado():
+    """A RAZÃO DO LINK. Sessenta códigos errados de quatro endereços ainda
+    trancavam a entrada por código de um CPF por uma hora. O link não tem
+    teto por CPF — não precisa: são 256 bits — e por isso ninguém o tranca.
+    Quem chuta link só gasta a cota do PRÓPRIO endereço."""
+    from servidor import acesso
+
+    c = Cenario(limite_por_origem=1000)
+    portao = c.cliente.app.state.portao
+    codigo = portao.emitir("demo-teste", CPF, "dono")
+    link = portao.criar_link("demo-teste", CPF, codigo)
+    for i in range(acesso.ERRADAS_POR_CPF_HORA_DE_TODOS + 5):
+        try:
+            portao.conferir("demo-teste", CPF, _errado(codigo), f"bot-{i}")
+        except acesso.ExcessoDeTentativas:
+            # O código morreu pelo teto de todos: o atacante pede outro. O
+            # dono também pede o dele — e recebe o link junto.
+            try:
+                codigo = portao.emitir("demo-teste", CPF, f"bot-{i}")
+                link = portao.criar_link("demo-teste", CPF, codigo)
+            except acesso.ExcessoDeTentativas:
+                pass
+        except acesso.CodigoInvalido:
+            pass
+    try:
+        portao.conferir("demo-teste", CPF, codigo, "dono")
+        checa(False, "o teste não chegou a trancar a entrada por código")
+    except PermissionError:
+        pass
+    for i in range(30):
+        try:
+            portao.entrar_por_link("demo-teste", "chute-" + "x" * 40 + str(i), "bot-link")
+        except PermissionError:
+            pass
+    try:
+        checa(portao.entrar_por_link("demo-teste", link, "dono"), "sem sessão")
+    except PermissionError as e:
+        checa(False, f"COM O CPF TRANCADO, O DONO NÃO ENTROU NEM PELO LINK: {e}")
+    # QUEM CHUTA LINK TEM TETO — o do próprio endereço.
+    c = Cenario(limite_por_origem=2)
+    portao = c.cliente.app.state.portao
+    barrado = False
+    for i in range(2 * 5 + 3):
+        try:
+            portao.entrar_por_link("demo-teste", "chute-" + "y" * 40 + str(i), "varredor")
+        except acesso.ExcessoDeTentativas:
+            barrado = True
+        except acesso.CodigoInvalido:
+            pass
+    checa(barrado, "um endereço chutou links sem limite")
+    print("  ok     com o CPF trancado, o dono entra pelo link")
+
+
+def teste_o_email_leva_o_link_e_a_rota_abre_a_sessao():
+    c = Cenario(portal="https://portal.exemplo.invalid/")
+    r = c.cliente.post("/api/acesso/codigo", json={"entidade": "demo-teste", "cpf": CPF})
+    link = r.json().get("link_do_ensaio", "")
+    checa(link.startswith("https://portal.exemplo.invalid/?entidade=demo-teste#entrar="),
+          f"o link não vai para o portal, com o segredo depois do #: {link!r}")
+    segredo = link.split("#entrar=", 1)[-1]
+    enviados = (c.raiz / "codigos_enviados.log").read_text("utf-8")
+    checa(link in enviados, "o e-mail do código não levou o link")
+    rota = "/api/acesso/link"
+    checa(c.cliente.post(rota, json={"entidade": "demo-teste", "segredo": "x" * 43}).status_code == 401
+          and c.cliente.post(rota, json={"entidade": "nao-existe", "segredo": segredo}).status_code in (401, 404),
+          "segredo errado ou sindicato errado abriu sessão")
+    r = c.cliente.post(rota, json={"entidade": "demo-teste", "segredo": segredo})
+    checa(r.status_code == 200 and r.json().get("token") and r.json().get("entidade") == "demo-teste",
+          f"o link não abriu a sessão: {r.status_code} {r.text[:160]}")
+    papeis = c.cliente.get("/api/acesso/papeis", headers={"Authorization": f"Bearer {r.json()['token']}"})
+    checa(papeis.status_code == 200, "a sessão aberta pelo link não vale")
+    checa(c.cliente.post(rota, json={"entidade": "demo-teste", "segredo": segredo}).status_code == 401,
+          "o link valeu duas vezes")
+    # SEM ENDEREÇO DO PORTAL CONFIGURADO não há link a mandar — e nada quebra.
+    c = Cenario()
+    r = c.cliente.post("/api/acesso/codigo", json={"entidade": "demo-teste", "cpf": CPF})
+    checa(r.status_code == 202 and "link_do_ensaio" not in r.json() and r.json().get("codigo_do_ensaio"),
+          f"sem portal configurado: {r.status_code} {r.text[:160]}")
+    print("  ok     o e-mail leva o link, e a rota abre a sessão uma vez")
 
 
 def teste_enderecos_ipv6_vizinhos_sao_a_mesma_origem():
@@ -3727,6 +3861,9 @@ def teste_o_que_era_do_produto_A_saiu():
 
 
 TESTES.extend([
+    teste_o_link_do_email_abre_a_sessao_uma_vez,
+    teste_o_dono_entra_pelo_link_mesmo_com_o_cpf_trancado,
+    teste_o_email_leva_o_link_e_a_rota_abre_a_sessao,
     teste_quem_erra_de_um_lugar_nao_tranca_o_dono_em_outro,
     teste_cinco_erradas_de_um_terceiro_nao_matam_o_codigo_do_dono,
     teste_quem_gastou_as_tentativas_pode_pedir_outro_codigo,

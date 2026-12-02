@@ -30,23 +30,31 @@ log = logging.getLogger("protocol.remetente")
 ASSUNTO = "Seu código de acesso"
 
 
-def corpo(codigo: str, entidade: str, minutos: int) -> str:
+def corpo(codigo: str, entidade: str, minutos: int, link: str = "") -> str:
     # "PORTAL", E NÃO "CADASTRO DE EXECUÇÃO DE SENTENÇA". A frase antiga era
     # a hipótese do Produto A (só executar) escrita num e-mail do B: aqui o
     # código abre o portal do sindicato, para o filiado e para o gestor, e
     # o que cada um pode fazer lá dentro não é este e-mail que diz.
+    # O LINK é a segunda chave do mesmo pedido (`acesso.criar_link`): entra
+    # sem digitar, e funciona mesmo que alguém tenha errado o código vezes
+    # demais em nome da pessoa. Sem endereço do portal configurado, não vai.
+    pelo_link = (
+        f"Ou entre direto por este link, que vale uma vez só:\n{link}\n\n"
+        if link else "")
     return (
         f"Seu código de acesso ao portal ({entidade}) é {codigo}.\n\n"
         f"Ele vale por {minutos} minutos.\n\n"
-        "Se não foi você que pediu este código, ignore esta mensagem: sem o "
-        "código ninguém entra em seu nome.\n\n"
+        f"{pelo_link}"
+        "Se não foi você que pediu este código, ignore esta mensagem e não "
+        "repasse o código nem o link: sem eles ninguém entra em seu nome.\n\n"
         "Não responda a esta mensagem.\n"
     )
 
 
 class Remetente(Protocol):
     def enviar(
-        self, destino: str, codigo: str, entidade: str, minutos: int
+        self, destino: str, codigo: str, entidade: str, minutos: int,
+        link: str = "",
     ) -> None: ...
 
     def enviar_mensagem(
@@ -68,12 +76,14 @@ class ParaArquivo:
         self.caminho = raiz / "codigos_enviados.log"
 
     def enviar(
-        self, destino: str, codigo: str, entidade: str, minutos: int
+        self, destino: str, codigo: str, entidade: str, minutos: int,
+        link: str = "",
     ) -> None:
         self.caminho.parent.mkdir(parents=True, exist_ok=True)
         agora = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
         with open(self.caminho, "a", encoding="utf-8") as fh:
-            fh.write(f"{agora}\t{entidade}\t{destino}\t{codigo}\n")
+            fh.write(f"{agora}\t{entidade}\t{destino}\t{codigo}"
+                     + (f"\t{link}" if link else "") + "\n")
 
     def enviar_mensagem(
         self, destino: str, assunto: str, corpo: str
@@ -104,13 +114,14 @@ class PorSmtp:
         self.remetente = remetente
 
     def enviar(
-        self, destino: str, codigo: str, entidade: str, minutos: int
+        self, destino: str, codigo: str, entidade: str, minutos: int,
+        link: str = "",
     ) -> None:
         msg = EmailMessage()
         msg["Subject"] = ASSUNTO
         msg["From"] = self.remetente
         msg["To"] = destino
-        msg.set_content(corpo(codigo, entidade, minutos))
+        msg.set_content(corpo(codigo, entidade, minutos, link))
         self._entregar(msg)
 
     def enviar_mensagem(
@@ -233,10 +244,12 @@ class Vigiado:
             return "ok"
 
     def enviar(
-        self, destino: str, codigo: str, entidade: str, minutos: int
+        self, destino: str, codigo: str, entidade: str, minutos: int,
+        link: str = "",
     ) -> None:
         self._vigiar(
-            lambda: self._dentro.enviar(destino, codigo, entidade, minutos))
+            lambda: self._dentro.enviar(destino, codigo, entidade, minutos,
+                                       link))
 
     def enviar_mensagem(
         self, destino: str, assunto: str, corpo: str

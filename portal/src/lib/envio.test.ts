@@ -258,3 +258,15 @@ describe("minhasAcoes — com quem está o caso", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("o link de entrada", () => {
+  it("só reconhece o segredo na forma certa, depois do #", async () => {
+    const { segredoDoLink } = await import("./envio");
+    const segredo = "a".repeat(43);
+    expect(segredoDoLink(`#entrar=${segredo}`)).toBe(segredo);
+    for (const torto of ["", "#entrar=", "#entrar=curto", `#outra=${segredo}`, `#entrar=${segredo}&x=1`,
+                         `#entrar=${"a".repeat(42)}<`, `entrar=${segredo}`]) {
+      expect(segredoDoLink(torto)).toBe("");
+    }
+  });
+});

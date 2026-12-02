@@ -962,10 +962,20 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
         # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova.
         portao.anotar_destino(ent.apelido, cpf, codigo, destino)
+        # O LINK DE ENTRADA, a segunda chave do mesmo pedido. O SEGREDO VAI
+        # DEPOIS DO "#": o navegador não manda essa parte ao servidor, então
+        # ele não fica em log de acesso nem em cabeçalho de origem. Só existe
+        # com o endereço do portal configurado.
+        link = ""
+        if cfg.portal:
+            segredo = portao.criar_link(ent.apelido, cpf, codigo)
+            if segredo:
+                link = (f"{cfg.portal.split('#')[0].split('?')[0]}"
+                        f"?entidade={ent.apelido}#entrar={segredo}")
 
         try:
             _despachar(lambda: correio.enviar(
-                destino, codigo, ent.nome, MINUTOS_DO_CODIGO))
+                destino, codigo, ent.nome, MINUTOS_DO_CODIGO, link))
         except Exception as falha:  # noqa: BLE001
             # FALHA DE ENTREGA NÃO VIRA STATUS, e isto é a correção de um
             # oráculo de filiação.
@@ -996,6 +1006,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
 
         if cfg.modo_ensaio:
             resposta["codigo_do_ensaio"] = codigo
+            if link:
+                resposta["link_do_ensaio"] = link
             resposta["ensaio"] = (
                 "MODO ENSAIO: o código vem na resposta. Não use com dados de "
                 "pessoas reais."
@@ -1074,6 +1086,33 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             raise _problema(429, str(e)) from None
         except acesso.CodigoInvalido as e:
             raise _problema(401, str(e)) from None
+        return _sem_lembranca(pedido, {"token": token,
+                                       "entidade": ent.apelido,
+                                       "nome": ent.nome})
+
+    @app.post("/api/acesso/link")
+    def entrar_pelo_link(corpo: dict, pedido: Request):
+        """Entra quem trouxe o SEGREDO do link que foi no e-mail do código
+        (`acesso.entrar_por_link`). Uma vez só.
+
+        POST, E O SEGREDO NO CORPO: o portal o tira do endereço (da parte
+        depois do "#") e só o manda quando a pessoa aperta "Entrar" — um
+        leitor de e-mail que abre links sozinho não gasta o link de ninguém.
+        Segredo errado, vencido, usado e sindicato errado respondem IGUAL.
+        """
+        nao_vale = _problema(401, "este link não vale mais; peça outro código")
+        try:
+            ent = _entidade(str(corpo.get("entidade", "")))
+        except HTTPException:
+            raise nao_vale from None
+        try:
+            token = portao.entrar_por_link(
+                ent.apelido, str(corpo.get("segredo") or ""),
+                _origem(pedido, cfg))
+        except acesso.ExcessoDeTentativas as e:
+            raise _problema(429, str(e)) from None
+        except acesso.CodigoInvalido:
+            raise nao_vale from None
         return _sem_lembranca(pedido, {"token": token,
                                        "entidade": ent.apelido,
                                        "nome": ent.nome})
