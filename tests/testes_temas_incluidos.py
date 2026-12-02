@@ -190,6 +190,37 @@ def a_leitura_do_stf_busca_a_tese_dos_temas_incluidos():
 
 
 @teste
+def o_advogado_poe_condicoes_que_a_maquina_aplica():
+    """DECISÃO DE 02/12/2026. Além dos critérios em texto, o advogado marca
+    condições de uma lista fechada (situação e datas), e a máquina passa a
+    separar sozinha quem cumpre de quem não cumpre."""
+    raiz, pasta = cenario()
+    ti.incluir(pasta, raiz, catalogo(), tribunal="STJ", numero="9001", categoria=AFRFB,
+               criterios=["x"], escritorio="exemplo-a",
+               condicoes={"situacao": ["aposentado", "pensionista"],
+                          "aposentadoria_ate": "2003-12-31", "ingresso_ate": ""})
+    novo = ti.aplicar(catalogo(), pasta, raiz).entendimentos[-1]
+    checa(novo.condicoes == (("aposentadoria_ate", "2003-12-31"),
+                             ("situacao", "aposentado,pensionista")),
+          f"as condições não chegaram à entrada: {novo.condicoes}")
+    ti.retirar(pasta, "STJ", "9001", escritorio=None)
+    for ruim, por_que in (({"situacao": ["desempregado"]}, "situação fora da lista"),
+                          ({"aposentadoria_ate": "31/12/2003"}, "data fora do formato"),
+                          ({"cor": "azul"}, "condição que não existe"),
+                          ({"ingresso_desde": "2000-01-01", "ingresso_ate": "1999-01-01"},
+                           "intervalo invertido"),
+                          ("texto", "condições que não são um conjunto")):
+        checa(_recusa(lambda r=ruim: ti.incluir(
+            pasta, raiz, catalogo(), tribunal="STJ", numero="9001", categoria=AFRFB,
+            criterios=["x"], escritorio="exemplo-a", condicoes=r)), f"aceitou {por_que}")
+    # SÓ CONDIÇÕES, sem critério em texto, também serve: há contra o que conferir.
+    ti.incluir(pasta, raiz, catalogo(), tribunal="STJ", numero="9001", categoria=AFRFB,
+               criterios=[], escritorio="exemplo-a", condicoes={"situacao": ["ativo"]})
+    checa(ti.aplicar(catalogo(), pasta, raiz).entendimentos[-1].condicoes
+          == (("situacao", "ativo"),), "condição sem critério em texto foi recusada")
+
+
+@teste
 def os_criterios_sao_sobre_a_tese_e_nao_sobre_uma_pessoa():
     raiz, pasta = cenario()
     for ruim, por_que in (
@@ -264,7 +295,8 @@ def pelas_portas_o_advogado_inclui_e_ve_quem_o_tema_alcanca():
     fil = lambda: te._de(cliente, te.A, entidade)  # noqa: E731
     rota = f"/api/entidade/{entidade}/escritorio/temas"
     pedido = {"ato": "incluir", "tribunal": "STJ", "numero": "9001",
-              "categoria": AFRFB, "criterios": ["servidor da carreira, ativo ou aposentado"]}
+              "categoria": AFRFB, "criterios": ["servidor da carreira, ativo ou aposentado"],
+              "condicoes": {"situacao": ["ativo", "aposentado"]}}
 
     checa(cliente.post(rota, json=pedido).status_code == 401
           and cliente.post(rota, json=pedido, headers=fil()).status_code == 403
@@ -279,6 +311,9 @@ def pelas_portas_o_advogado_inclui_e_ve_quem_o_tema_alcanca():
         return {t["id"]: t for t in cliente.get(
             f"/api/entidade/{entidade}/teses", headers=cab).json()["teses"]}
 
+    checa("aposentado" in " ".join(teses(g())["STJ-T9001"].get("condicoes") or [])
+          and teses(g())["STJ-T9001"].get("criterios") == ["servidor da carreira, ativo ou aposentado"],
+          f"a lista não mostra os critérios e as condições: {teses(g()).get('STJ-T9001')}")
     for cab, quem in ((adv_a(), "o escritório"), (g(), "o gestor")):
         t = teses(cab).get("STJ-T9001")
         checa(t is not None and t["conferida"] is False and t["tese"] == "Tese de exemplo, fictícia."

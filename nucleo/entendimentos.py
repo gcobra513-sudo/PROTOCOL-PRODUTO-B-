@@ -35,6 +35,7 @@ import os
 import tomllib
 import unicodedata
 from dataclasses import dataclass, field, replace
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -58,6 +59,76 @@ EFEITOS = (
     "prazo_prescricional",
     "limite_a_rescisoria_contra_titulo",
 )
+
+#: AS CONDIÇÕES QUE O MOTOR SABE APLICAR A UMA PESSOA. Lista fechada: cada
+#: chave é um dado do cadastro, e condição que o motor não lê seria regra
+#: que ninguém aplica. Decidido em 02/12/2026.
+SITUACOES_DA_PESSOA = ("ativo", "aposentado", "pensionista")
+CONDICOES_DE_DATA = {
+    "ingresso_desde": "ingressou a partir de {dia}",
+    "ingresso_ate": "ingressou até {dia}",
+    "aposentadoria_desde": "aposentou-se a partir de {dia}",
+    "aposentadoria_ate": "aposentou-se até {dia}",
+}
+CONDICOES = ("situacao", *CONDICOES_DE_DATA)
+_DATA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def data_valida(valor: str) -> bool:
+    if not _DATA.match(valor or ""):
+        return False
+    try:
+        date.fromisoformat(valor)
+    except ValueError:
+        return False
+    return True
+
+
+def _dia_dito(iso: str) -> str:
+    return f"{iso[8:10]}/{iso[5:7]}/{iso[:4]}"
+
+
+def condicoes_ditas(e: "Entendimento") -> tuple[str, ...]:
+    """As condições, como uma pessoa lê."""
+    ditas = []
+    for chave, valor in e.condicoes:
+        if chave == "situacao":
+            quem = [s.strip() for s in valor.split(",") if s.strip()]
+            ditas.append("vale para: " + " ou ".join(quem))
+        elif chave in CONDICOES_DE_DATA:
+            ditas.append(CONDICOES_DE_DATA[chave].format(dia=_dia_dito(valor)))
+    return tuple(ditas)
+
+
+def _conferir_condicoes(e: "Entendimento") -> list[str]:
+    erros: list[str] = []
+    vistas: dict[str, str] = {}
+    for par in e.condicoes:
+        if not (isinstance(par, tuple) and len(par) == 2):
+            erros.append(f"{e.id}: condição fora da forma")
+            continue
+        chave, valor = par
+        if chave not in CONDICOES or chave in vistas:
+            erros.append(f"{e.id}: condição {chave!r} não é aplicada pelo "
+                         f"motor, ou veio repetida")
+            continue
+        vistas[chave] = valor
+        if chave == "situacao":
+            quem = [s.strip() for s in str(valor).split(",")]
+            if not valor or any(s not in SITUACOES_DA_PESSOA for s in quem) \
+                    or len(set(quem)) != len(quem):
+                erros.append(f"{e.id}: situação {valor!r} não é uma de "
+                             f"{' / '.join(SITUACOES_DA_PESSOA)}")
+        elif not data_valida(str(valor)):
+            erros.append(f"{e.id}: {chave} não é uma data (AAAA-MM-DD)")
+    for o_que in ("ingresso", "aposentadoria"):
+        desde, ate = vistas.get(f"{o_que}_desde"), vistas.get(f"{o_que}_ate")
+        if desde and ate and data_valida(desde) and data_valida(ate) \
+                and desde > ate:
+            erros.append(f"{e.id}: o intervalo de {o_que} termina antes de "
+                         f"começar")
+    return erros
+
 
 #: Situações em que um entendimento pode estar.
 SITUACOES = ("afetado", "julgado", "transitado", "a_conferir")
@@ -99,6 +170,11 @@ class Entendimento:
     trilha: str = AMBAS
     efeito: str = ""
     criterios: tuple[str, ...] = ()
+    #: AS CONDIÇÕES QUE A MÁQUINA APLICA, pessoa por pessoa — pares
+    #: (chave, valor) de `CONDICOES`. Os `criterios` acima são texto para
+    #: gente ler; estas são conferidas contra o cadastro: quem não cumpre
+    #: recebe a resposta, e quem não tem o dado recebe o pedido dele.
+    condicoes: tuple[tuple[str, str], ...] = ()
     fonte: str = ""
     observacoes: str = ""
     homologado: str = "N"
@@ -423,6 +499,7 @@ def _conferir(e: Entendimento) -> list[str]:
             f"{e.id}: efeito {e.efeito!r} não é aplicado por nenhum motor — "
             f"uma regra que ninguém lê é pior que regra nenhuma"
         )
+    erros += _conferir_condicoes(e)
     if e.esta_homologado:
         # Homologar sem fonte é assinar sem ler.
         if not e.fonte.strip() or e.fonte.strip().startswith("PREENCHER"):
@@ -530,6 +607,9 @@ def carregar(caminho: Path | str) -> Catalogo:
             tese=str(bruto.get("tese", "")),
             trilha=str(bruto.get("trilha", AMBAS)),
             efeito=str(bruto.get("efeito", "")),
+            condicoes=tuple(sorted(
+                (str(k), str(v))
+                for k, v in (bruto.get("condicoes") or {}).items())),
             criterios=_tupla(bruto.get("criterios")),
             fonte=str(bruto.get("fonte", "")),
             observacoes=str(bruto.get("observacoes", "")),

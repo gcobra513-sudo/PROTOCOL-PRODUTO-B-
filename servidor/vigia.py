@@ -59,6 +59,7 @@ def da_entidade(ent, raiz: pathlib.Path, *, banco_url: str = "",
             "tribunal": t.tribunal, "situacao": t.situacao, "data": t.data,
             "questao": t.questao, "tese": t.tese, "fonte": t.fonte,
             "conferida": t.conferida, **alcance[t.id],
+            "criterios": list(t.criterios), "condicoes": list(t.condicoes),
             **({"no_tribunal": do_tribunal[t.id]} if t.id in do_tribunal else {}),
         } for t in lista],
         "novidades": [{

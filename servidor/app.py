@@ -4195,7 +4195,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                           cfg.ambiente_do_catalogo),
                 tribunal=tribunal, numero=numero,
                 categoria=str(corpo.get("categoria") or ""),
-                criterios=corpo.get("criterios"), escritorio=dele.id)
+                criterios=corpo.get("criterios"), escritorio=dele.id,
+                condicoes=corpo.get("condicoes"))
         except temas_incluidos.Recusado as e:
             raise _problema(422, str(e)) from None
         log.info("tema incluído ent=%s tema=%s-%s escritorio=%s",

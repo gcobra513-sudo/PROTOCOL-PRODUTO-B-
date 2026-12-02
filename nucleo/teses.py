@@ -51,6 +51,10 @@ class Tese:
     fonte: str
     #: Um advogado já conferiu (`homologado = "S"` no catálogo)?
     conferida: bool
+    #: Os critérios em texto, para gente conferir caso a caso.
+    criterios: tuple[str, ...] = ()
+    #: As condições que a MÁQUINA aplica, já em palavras.
+    condicoes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ def do_catalogo(catalogo: ent.Catalogo) -> list[Tese]:
             categoria=e.categoria, situacao=e.situacao,
             data=e.julgado_em or e.afetado_em, questao=e.questao.strip(),
             tese=e.tese.strip(), fonte=e.fonte, conferida=e.esta_homologado,
+            criterios=e.criterios, condicoes=ent.condicoes_ditas(e),
         ))
     for a in catalogo.acoes:
         lista.append(Tese(

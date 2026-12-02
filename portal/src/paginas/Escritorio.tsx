@@ -529,6 +529,12 @@ function LinhaDaTese({
                   {tese.no_tribunal.tese}
                 </p>
               ) : null}
+              {tese.condicoes?.length ? (
+                <p><strong className="text-tinta">Condições que a máquina aplica:</strong> {tese.condicoes.join("; ")}.</p>
+              ) : null}
+              {tese.criterios?.length ? (
+                <p><strong className="text-tinta">Critérios a conferir caso a caso:</strong> {tese.criterios.join("; ")}.</p>
+              ) : null}
               {tese.fonte ? <p className="text-sm text-tinta/60">Fonte: {tese.fonte}</p> : null}
             </div>
           </details>
@@ -575,8 +581,13 @@ function AcompanharTema({
   const [texto, setTexto] = useState("");
   const [indo, setIndo] = useState(false);
   const [erro, setErro] = useState("");
+  // AS CONDIÇÕES QUE A MÁQUINA APLICA: sem nenhuma marcada, o tema vale
+  // para a carreira inteira e os critérios ficam para conferir à mão.
+  const [situacoes, setSituacoes] = useState<string[]>([]);
+  const [datas, setDatas] = useState<Record<string, string>>({});
   const escolhida = categoria || (carreiras.length === 1 ? carreiras[0]! : "");
   const criterios = texto.split("\n").map((c) => c.trim()).filter(Boolean);
+  const temCondicao = situacoes.length > 0 || Object.values(datas).some(Boolean);
 
   async function incluir() {
     setErro("");
@@ -584,6 +595,7 @@ function AcompanharTema({
     try {
       await api.manterTema(entidade, token, {
         ato: "incluir", tribunal: tema.tribunal, numero: tema.numero, categoria: escolhida, criterios,
+        condicoes: { situacao: situacoes, ...datas },
       });
       onFeito();
     } catch (e) {
@@ -614,18 +626,54 @@ function AcompanharTema({
           </select>
         </label>
       ) : null}
+      <fieldset>
+        <legend className="mb-1 text-[15px] font-medium text-tinta">Vale para</legend>
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          {[["ativo", "Ativos"], ["aposentado", "Aposentados"], ["pensionista", "Pensionistas"]].map(([valor, rotulo]) => (
+            <label key={valor} className="flex min-h-[44px] items-center gap-2 text-[15px] text-tinta">
+              <input type="checkbox" className="h-5 w-5" checked={situacoes.includes(valor!)}
+                     onChange={(e) => setSituacoes((a) => e.target.checked ? [...a, valor!] : a.filter((x) => x !== valor))} />
+              {rotulo}
+            </label>
+          ))}
+        </div>
+        <p className="text-[13px] text-tinta/60">Sem marcar nenhum, vale para todos da carreira.</p>
+      </fieldset>
+      <details>
+        <summary className="cursor-pointer text-[15px] font-medium text-acento underline">Condições de data</summary>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {[
+            ["aposentadoria_ate", "Aposentou-se até"],
+            ["aposentadoria_desde", "Aposentou-se a partir de"],
+            ["ingresso_ate", "Ingressou no cargo até"],
+            ["ingresso_desde", "Ingressou no cargo a partir de"],
+          ].map(([chave, rotulo]) => (
+            <label key={chave} className="block">
+              <span className="mb-1 block text-[15px] text-tinta">{rotulo}</span>
+              <input type="date" className={campo} value={datas[chave!] ?? ""}
+                     onChange={(e) => setDatas((d) => ({ ...d, [chave!]: e.target.value }))} />
+            </label>
+          ))}
+        </div>
+      </details>
+      <p className="text-[13px] text-tinta/60">
+        Estas condições a máquina confere no cadastro de cada filiado: quem não cumpre fica de
+        fora, e de quem não tem o dado ela pede o dado.
+      </p>
       <label className="block">
-        <span className="mb-1 block text-[15px] font-medium text-tinta">Critérios, um por linha</span>
+        <span className="mb-1 block text-[15px] font-medium text-tinta">
+          Outros critérios, um por linha{temCondicao ? " (opcional)" : ""}
+        </span>
         <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)}
                   placeholder="Ex.: aposentado com paridade"
                   className="w-full rounded-lg border border-borda bg-carta px-3 py-2 text-[16px] text-tinta" />
         <span className="mt-1 block text-[13px] text-tinta/60">
-          As condições da tese, para conferir caso a caso. Sem nome, CPF ou número de processo.
+          O que só uma pessoa confere, caso a caso. Sem nome, CPF ou número de processo.
           A questão e a tese vêm do tribunal.
         </span>
       </label>
       <div className="flex flex-wrap gap-2">
-        <Botao tamanho="pequeno" disabled={indo || !entidade || !escolhida || criterios.length === 0}
+        <Botao tamanho="pequeno" disabled={indo || !entidade || !escolhida || (criterios.length === 0 && !temCondicao)}
                onClick={() => void incluir()}>
           {indo ? "Gravando..." : "Acompanhar este tema"}
         </Botao>
