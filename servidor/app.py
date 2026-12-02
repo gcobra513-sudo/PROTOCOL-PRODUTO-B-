@@ -3627,6 +3627,13 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         pasta = ent.pasta(cfg.raiz)
         if not corpo or not validacao.parece_pdf(corpo):
             raise _problema(422, "envie o modelo em PDF")
+        # A COTA DO DIA ANTES DE ABRIR O ARQUIVO: abrir custa um processo e
+        # até vinte segundos, e são dois ao mesmo tempo para o servidor
+        # inteiro — os mesmos que leem o documento do filiado.
+        if procuracoes.enviados_no_dia(pasta, dele.id, procuracoes._hoje()) \
+                >= procuracoes.ENVIOS_POR_DIA:
+            raise _problema(422, "este escritório já enviou modelos demais "
+                                 "hoje; tente amanhã")
         aberto = pdf_isolado.abrir(corpo)
         if not aberto.abre or aberto.sem_pypdf:
             # SEM CONSEGUIR ABRIR NÃO HÁ COMO CONFERIR — e este arquivo vai
@@ -4295,16 +4302,18 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         _sessao_de(pedido)
         ato = str(corpo.get("ato") or "")
         ident = str(corpo.get("id") or "")[:80]
+        # O PAPEL ANTES DA CRÍTICA AO PEDIDO: quem não é gestor nem do
+        # escritório recebe 403, e não um comentário sobre o que mandou.
+        dele = None
+        try:
+            ent, dele = _do_escritorio(apelido, pedido)
+        except HTTPException:
+            ent = _gestor_de(apelido, pedido)
         if ato not in ("conferir", "desfazer"):
             raise _problema(422, "pedido que não existe")
-        dele = None
-        if ato == "desfazer":
-            try:
-                ent = _gestor_de(apelido, pedido)
-            except HTTPException:
-                ent, dele = _do_escritorio(apelido, pedido)
-        else:
-            ent, dele = _do_escritorio(apelido, pedido)
+        if ato == "conferir" and dele is None:
+            raise _problema(403, "quem confere a tese é o advogado do "
+                                 "escritório")
         quem = _sessao_de(pedido).cpf_hash
         _auditar(ent, f"tese_{ato}"[:40], quem_hash=quem)
         pasta = ent.pasta(cfg.raiz)
@@ -4315,9 +4324,12 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                 conferidas.desfazer(pasta, ident,
                                     escritorio=dele.id if dele else None)
                 return {"id": ident, "conferida": False}
-            conferidas.conferir(pasta, catalogo, ident, escritorio=dele.id)
+            feito = conferidas.conferir(pasta, catalogo, ident,
+                                        escritorio=dele.id)
         except conferidas.Recusada as e:
             raise _problema(422, str(e)) from None
+        if feito.get("ja_estava"):
+            return {"id": ident, "conferida": True}
         log.info("tese conferida ent=%s id=%s escritorio=%s",
                  ent.apelido, ident, dele.id)
         # O GESTOR É AVISADO: a partir de agora os filiados alcançados leem

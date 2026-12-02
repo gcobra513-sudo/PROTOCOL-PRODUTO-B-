@@ -56,7 +56,17 @@ TAMANHO_DO_CRITERIO = 240
 #: avaliado contra a base inteira a cada retrato.
 TEMAS_NO_MAXIMO = 30
 
+#: Inclusões e retiradas por escritório por dia, neste sindicato. Cada ato
+#: avisa o gestor e refaz a conta da base inteira: mais que isto não é
+#: trabalho de advogado, é laço (revisão de 02/12/2026).
+ATOS_POR_DIA = 20
+
 _NUMERO = re.compile(r"^[0-9]{1,5}$")
+#: Nem endereço, nem telefone: o critério chega à tela do filiado depois de
+#: conferido, e não é lugar de mandar ninguém para fora do portal.
+_CONTATO = re.compile(
+    r"https?://|www\.|\b[\w-]+\.(?:com|br|me|net|org|io|app|ly)\b"
+    r"|\d{8,}|\(?\d{2}\)?\s?9?\d{4}[-\s]\d{4}", re.IGNORECASE)
 #: O que não cabe num critério: e-mail, onze dígitos seguidos ou com a
 #: pontuação de CPF, e a forma de um número de processo.
 _DE_PESSOA = re.compile(
@@ -69,6 +79,19 @@ class Recusado(ValueError):
 
 def _agora() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
+def _atos_de_hoje(pasta: pathlib.Path, escritorio: str) -> int:
+    hoje = _agora()[:10]
+    return sum(1 for r in _linhas(pasta)
+               if r.get("escritorio") == escritorio
+               and str(r.get("quando") or "")[:10] == hoje)
+
+
+def _dentro_do_dia(pasta: pathlib.Path, escritorio: str) -> None:
+    if _atos_de_hoje(pasta, escritorio) >= ATOS_POR_DIA:
+        raise Recusado("este escritório já incluiu e retirou temas demais "
+                       "hoje neste sindicato; tente amanhã")
 
 
 def ident(tribunal: str, numero: str) -> str:
@@ -147,6 +170,9 @@ def _criterios(brutos, *, pode_vazio: bool = False) -> tuple[str, ...]:
         if _DE_PESSOA.search(c):
             raise Recusado("o critério é sobre a tese, não sobre uma pessoa: "
                            "sem CPF, e-mail ou número de processo")
+        if _CONTATO.search(c):
+            raise Recusado("o critério não leva endereço de site nem "
+                           "telefone")
     return tuple(limpos)
 
 
@@ -192,6 +218,7 @@ def incluir(pasta: pathlib.Path, raiz: pathlib.Path, catalogo, *,
                 "condicoes": [list(par) for par in aplicadas],
                 "escritorio": escritorio, "quando": _agora()}
     with deposito.travada(pasta, TRAVA):
+        _dentro_do_dia(pasta, escritorio)
         ja = vigentes(pasta)
         if (tribunal, numero) in ja:
             raise Recusado("este tema já é acompanhado para este sindicato")
@@ -215,6 +242,8 @@ def retirar(pasta: pathlib.Path, tribunal: str, numero: str, *,
         if escritorio is not None and atual.get("escritorio") != escritorio:
             raise Recusado("quem retira o tema é o escritório que o incluiu, "
                            "ou o sindicato")
+        if escritorio is not None:
+            _dentro_do_dia(pasta, escritorio)
         deposito.anexar_com_fsync(
             pasta / ARQUIVO,
             json.dumps({"ato": "retirado", "tribunal": tribunal,
@@ -247,8 +276,13 @@ def _entendimento(r: dict, lido) -> entendimentos.Entendimento:
         id=ident(lido.tribunal, lido.numero),
         categoria=str(r.get("categoria") or ""),
         tribunal=lido.tribunal, tema=lido.numero,
-        # As palavras do catálogo: decidido é "julgado"; o resto ainda pende.
-        situacao="julgado" if decidido else "afetado",
+        # As palavras do catálogo: decidido é "julgado"; afetado ou em
+        # julgamento é "afetado" (vai ser julgado). O QUE A MÁQUINA NÃO
+        # CONHECE ("desafetado", palavra nova do tribunal) é "a conferir" —
+        # dizer que "vai ser julgado" seria palpite.
+        situacao=("julgado" if decidido else
+                  "afetado" if lido.situacao in ("afetado", "em_julgamento")
+                  else "a_conferir"),
         julgado_em=lido.julgado_em if decidido else "",
         afetado_em=lido.afetado_em,
         questao=lido.questao, tese=lido.tese if decidido else "",
@@ -261,7 +295,11 @@ def _entendimento(r: dict, lido) -> entendimentos.Entendimento:
         # endereço de página que ninguém conferiu.
         fonte=(f"{lido.tribunal}, Tema {lido.numero} — texto lido do arquivo "
                f"oficial do tribunal"),
-        observacoes="Incluído pelo escritório parceiro, pelo portal.",
+        # COM O INSTANTE DA INCLUSÃO: ele entra na impressão digital que a
+        # conferência guarda. Retirar e incluir de novo, com o mesmo texto,
+        # é OUTRA inclusão — e ninguém a conferiu.
+        observacoes=("Incluído pelo escritório parceiro, pelo portal, em "
+                     f"{r.get('quando') or ''}."),
         homologado="N",
     )
 

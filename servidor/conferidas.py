@@ -42,6 +42,8 @@ from nucleo import entendimentos
 from . import deposito, escritorios
 
 ARQUIVO = "teses_conferidas.jsonl"
+#: Conferências e desfeitas por escritório por dia, neste sindicato.
+ATOS_POR_DIA = 30
 TRAVA = ".teses_conferidas.trava"
 
 
@@ -151,6 +153,19 @@ def conferir(pasta: pathlib.Path, catalogo, ident: str, *,
                 "marca": marca(_item(catalogo, ident)),
                 "escritorio": escritorio, "quando": _agora()}
     with deposito.travada(pasta, TRAVA):
+        # JÁ ESTÁ CONFERIDA, com este texto: nada a gravar, nada a avisar.
+        # E um teto por dia: cada linha refaz a conta da base inteira.
+        ultima = _ultimas(pasta).get(ident)
+        if ultima and ultima.get("ato") == "conferida" \
+                and ultima.get("marca") == registro["marca"] \
+                and ultima.get("escritorio") == escritorio:
+            return {**ultima, "ja_estava": True}
+        hoje = registro["quando"][:10]
+        if sum(1 for r in _linhas(pasta)
+               if r.get("escritorio") == escritorio
+               and str(r.get("quando") or "")[:10] == hoje) >= ATOS_POR_DIA:
+            raise Recusada("este escritório já conferiu e desfez vezes "
+                           "demais hoje neste sindicato; tente amanhã")
         deposito.anexar_com_fsync(
             pasta / ARQUIVO,
             json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
@@ -197,9 +212,36 @@ def base_do_sindicato(ent, raiz: pathlib.Path, ambiente: dict | None = None):
         ent.pasta(raiz), raiz)
 
 
+def estrito(base, pasta: pathlib.Path, raiz: pathlib.Path):
+    """O catálogo PARA FALAR COM GENTE: tela do filiado, painel nome por
+    nome, avisos, veredicto guardado.
+
+    TEMA INCLUÍDO PELO PORTAL E AINDA NÃO CONFERIDO FICA DE FORA, inteiro.
+    Enquanto ninguém o conferiu ele é simulação para o escritório e para o
+    sindicato (`para_simular`); deixá-lo aqui punha na tela do filiado uma
+    oportunidade, a resposta de uma condição e o texto que o advogado
+    escreveu — antes de qualquer conferência (revisão de 02/12/2026).
+    """
+    from . import temas_incluidos
+
+    feitas = vigentes(pasta, base)
+    do_portal = set(temas_incluidos.incluidos(pasta, raiz))
+    falam = dataclasses.replace(base, entendimentos=tuple(
+        e for e in base.entendimentos
+        if e.id not in do_portal or e.id in feitas))
+    return falam.com_conferidas(tuple(feitas)) if feitas else falam
+
+
 def do_sindicato(ent, raiz: pathlib.Path, ambiente: dict | None = None):
-    """O catálogo como este sindicato o tem: o que se acompanha, com o que
-    os escritórios dele conferiram. É POR AQUI que painel, tela do filiado,
-    avisos e reavaliação carregam: se cada um carregasse por conta própria,
-    um diria "pode" e o outro não."""
+    """O catálogo como este sindicato o tem, para falar com gente
+    (`estrito`). É POR AQUI que painel, tela do filiado, avisos e
+    reavaliação carregam: se cada um carregasse por conta própria, um diria
+    "pode" e o outro não."""
+    return estrito(base_do_sindicato(ent, raiz, ambiente),
+                   ent.pasta(raiz), raiz)
+
+
+def para_simular(ent, raiz: pathlib.Path, ambiente: dict | None = None):
+    """Tudo o que se acompanha, conferido ou não — para a lista de teses do
+    ESCRITÓRIO e do SINDICATO, que mostra quem cada uma alcançaria."""
     return aplicar(base_do_sindicato(ent, raiz, ambiente), ent.pasta(raiz))
