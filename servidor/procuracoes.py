@@ -54,6 +54,9 @@ PASTA = "modelos_de_procuracao"
 TRAVA = ".procuracoes.trava"
 #: Uma procuração tem uma ou duas páginas. Cinco megas cobrem a digitalizada.
 TETO_EM_BYTES = 5 * 1024 * 1024
+#: Páginas. Passou disto não é modelo de procuração — e arquivo comprido é
+#: onde se esconde o que a conferência não olha.
+PAGINAS_NO_MAXIMO = 20
 #: Envios por escritório por dia, somando as ações. Cada envio é um arquivo
 #: para o gestor abrir; mais que isto não é correção de modelo.
 ENVIOS_POR_DIA = 6

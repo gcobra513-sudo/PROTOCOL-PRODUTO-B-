@@ -924,7 +924,14 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # É o terceiro. A pessoa continua podendo PEDIR — a rota não a
         # recusa —, só não há a quem entregar. E a simetria desta resposta é
         # a mesma que impede o portão de virar consulta de filiação.
-        if destino is not None and cfg.tem_banco:
+        #
+        # O MESMO TRABALHO PARA QUEM ESTÁ E PARA QUEM NÃO ESTÁ NO ROL
+        # (revisão de 02/12/2026). A resposta já era igual; o TEMPO não era:
+        # só para quem tinha destino o servidor consultava o banco e gravava
+        # no arquivo de acesso — dezenas de milissegundos que diziam, de
+        # fora, quem é filiado. Agora a consulta e as gravações acontecem
+        # nos dois casos, e só o envio (que já sai em fundo) difere.
+        if cfg.tem_banco:
             try:
                 if portao.marcar_cpf(cpf) in banco.tombstones(
                         cfg.banco_url, ent.apelido):
@@ -957,11 +964,14 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         # fica no campo, para quem opera diagnosticar "não recebi o código".
         log.info("codigo pedido ent=%s cpf=%s destino=%s", ent.apelido,
                  marca, "sim" if destino is not None else "nao")
+        # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova. (E
+        # a gravação acontece também para quem não tem destino: ver acima.)
+        portao.anotar_destino(ent.apelido, cpf, codigo, destino or "")
         if destino is None:
+            if cfg.portal:
+                portao.criar_link(ent.apelido, cpf, codigo)
             return JSONResponse(resposta, status_code=202)
 
-        # A SESSÃO VAI SABER PARA ONDE O CÓDIGO FOI: é o que ela prova.
-        portao.anotar_destino(ent.apelido, cpf, codigo, destino)
         # O LINK DE ENTRADA, a segunda chave do mesmo pedido. O SEGREDO VAI
         # DEPOIS DO "#": o navegador não manda essa parte ao servidor, então
         # ele não fica em log de acesso nem em cabeçalho de origem. Só existe
@@ -1456,11 +1466,23 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # A SESSÃO DE NOVO, com o apagamento parado: quem pediu para
             # sair enquanto o arquivo subia não deixa documento para trás.
             _sessao_de(pedido, aceita_nao_verificada=True)
+            # O ARQUIVO ANTES DA LINHA (revisão de 02/12/2026). Na ordem
+            # inversa havia um instante — ou, se a gravação do arquivo
+            # falhasse, um estado permanente — em que o pedido NOVO apontava
+            # para o documento ANTIGO: quem tomasse a conta não verificada
+            # de alguém era conferido contra o documento verdadeiro dela. O
+            # gestor só abre o que tem linha; a linha só nasce com o arquivo
+            # já trocado.
+            ja = contas.de(ent.apelido, dele)
+            if ja is None or ja.verificada:
+                raise _problema(409, "esta conta já está verificada")
+            guarda = cofres.padrao(cfg.raiz)
+            guarda.guardar_identidade(ent, dele, corpo)
             try:
                 contas.pedir_identidade(ent.apelido, dele, leitura)
             except contas_.Recusa:
+                guarda.soltar_identidade(ent, dele)
                 raise _problema(409, "esta conta já está verificada") from None
-            cofres.padrao(cfg.raiz).guardar_identidade(ent, dele, corpo)
         _auditar(ent, "pedir_verificacao", quem_hash=sessao.cpf_hash)
         _avisar_os_gestores_da_fila(ent)
         return {"situacao": "esperando"}
@@ -3564,6 +3586,7 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
         "script": "o arquivo tem script ou ação automática dentro",
         "abrir": "o arquivo executa uma ação ao ser aberto",
         "embutido": "o arquivo tem outro arquivo embutido",
+        "link": "o arquivo tem link para um site ou para outro arquivo",
         "ilegivel": "não deu para conferir o que o arquivo tem dentro",
     }
 
@@ -3640,6 +3663,11 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
             # para o filiado. Aqui a dúvida recusa.
             raise _problema(422, "não conseguimos abrir o arquivo. Ele pode "
                                  "estar corrompido ou protegido por senha.")
+        if aberto.paginas > procuracoes.PAGINAS_NO_MAXIMO:
+            raise _problema(
+                422, f"um modelo de procuração tem até "
+                     f"{procuracoes.PAGINAS_NO_MAXIMO} páginas; este tem "
+                     f"{aberto.paginas}")
         if aberto.ativo:
             raise _problema(
                 422, "este PDF não pode ser usado como modelo: "

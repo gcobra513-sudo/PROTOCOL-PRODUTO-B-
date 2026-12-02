@@ -49,7 +49,11 @@ DIAS_DO_LEMBRETE = 5
 #: De quantos em quantos envios o que saiu é anotado. Anotar um a um
 #: consultaria a base 40 mil vezes; anotar tudo no fim faria uma queda no
 #: meio repetir o convite a todo mundo. Com 50, a queda repete no máximo 50.
-LOTE = 50
+#: DEZ, e não cinquenta (revisão de 02/12/2026): a base é conferida de novo
+#: antes de cada lote, e a dois e-mails por segundo um lote de cinquenta
+#: deixava 25 segundos em que quem pedisse para sair ainda recebia o
+#: convite. Com dez são cinco — a janela não some, encolhe.
+LOTE = 10
 #: Tantas falhas SEGUIDAS e o envio para: é o correio que caiu, não o
 #: endereço que é ruim.
 FALHAS_SEGUIDAS = 10
