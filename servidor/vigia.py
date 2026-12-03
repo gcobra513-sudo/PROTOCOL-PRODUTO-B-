@@ -127,7 +127,8 @@ def _radar(catalogo, raiz: pathlib.Path, hoje: str) -> list[dict]:
     """
     citados = {(e.tribunal.strip(), str(e.tema).strip())
                for e in catalogo.entendimentos}
-    onde = {"STJ", "STF"} | ({tribunais.DE_EXEMPLO}
+    onde = {"STJ", "STF", *tribunais.FONTES_DO_BNP.values()} | (
+        {tribunais.DE_EXEMPLO}
                       if any(t == tribunais.DE_EXEMPLO for t, _ in citados)
                       else set())
     achados: list[dict] = []

@@ -221,6 +221,26 @@ def o_advogado_poe_condicoes_que_a_maquina_aplica():
 
 
 @teste
+def tema_da_tnu_e_de_trf_tambem_se_inclui():
+    """03/12/2026: a máquina passou a ler a TNU e os TRFs pelo banco do CNJ.
+    O nome do tribunal leva a espécie ("TRF4 (IRDR)"), e o id não leva
+    espaço nem parêntese."""
+    import dataclasses
+
+    raiz, pasta = cenario()
+    for trib, numero, esperado in (("TNU", "401", "TNU-T401"), ("TRF4 (IRDR)", "12", "TRF4IRDR-T12")):
+        tribunais.guardar(raiz, trib, [dataclasses.replace(tema(numero), tribunal=trib,
+                                                           julgado_em="", afetado_em="")],
+                          lido_em="2026-12-03T06:00:00+00:00", fonte=tribunais.FONTE_DO_BNP)
+        ti.incluir(pasta, raiz, catalogo(), tribunal=trib, numero=numero, categoria=AFRFB,
+                   criterios=["x"], escritorio="exemplo-a")
+        novo = next((e for e in ti.aplicar(catalogo(), pasta, raiz).entendimentos if e.id == esperado), None)
+        checa(novo is not None and novo.tribunal == trib and "Banco Nacional de Precedentes" in novo.fonte
+              and novo.situacao == "julgado" and conferidas.impedimentos(ti.aplicar(catalogo(), pasta, raiz), esperado) == [],
+              f"{trib} {numero}: {novo}")
+
+
+@teste
 def os_criterios_sao_sobre_a_tese_e_nao_sobre_uma_pessoa():
     raiz, pasta = cenario()
     for ruim, por_que in (
