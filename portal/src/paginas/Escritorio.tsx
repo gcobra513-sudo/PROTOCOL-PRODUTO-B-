@@ -38,7 +38,7 @@ import { ProtoNoTopo } from "../componentes/ProtoNoTopo";
 import { Aviso, Botao, Campo, Cartao, Destaque, Mini } from "../componentes/ui";
 import { ModelosDoEscritorio } from "../componentes/Procuracao";
 import * as api from "../lib/envio";
-import { emQuePeEsta, haQuanto, saudacao, tesesJuntas, type TeseJunta } from "../lib/teses";
+import { emQuePeEsta, haQuanto, saudacao, tamanhoDaCarreira, tesesJuntas, type TeseJunta } from "../lib/teses";
 import {
   csvDosCasos,
   diasNaFila,
@@ -998,6 +998,25 @@ export function Escritorio({
                   ))}
                 </p>
                 <p className="mt-2 text-[15px] leading-relaxed text-tinta/80">{r.questao}</p>
+                {/* DE QUANTA GENTE SE ESTÁ FALANDO, em cada sindicato. É o
+                    tamanho da carreira, e a tela diz isso: se o tema os
+                    alcança é o que o advogado decide ao acompanhar. */}
+                {(dados?.sindicatos ?? []).some((x) => x.carreiras?.length) ? (
+                  <div className="mt-2 rounded-lg bg-papel p-3 text-[14px] text-tinta/80">
+                    <p className="font-medium text-tinta">Nos seus sindicatos, hoje</p>
+                    <ul className="mt-1 space-y-0.5">
+                      {(dados?.sindicatos ?? []).flatMap((x) =>
+                        (x.carreiras ?? []).filter((c) => c.categoria).map((c) => (
+                          <li key={`${x.entidade}-${c.categoria}`}>
+                            {x.nome} — {c.categoria}: <strong className="text-tinta">{tamanhoDaCarreira(c)}</strong>
+                          </li>
+                        )))}
+                    </ul>
+                    <p className="mt-1 text-[13px] text-tinta/60">
+                      É quem é da carreira, não quem o tema alcança. Para ver quem alcança, acompanhe o tema.
+                    </p>
+                  </div>
+                ) : null}
                 {r.marca === "interessa" ? (
                   <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[15px] text-tinta">
                     <strong>Marcado como de interesse.</strong>

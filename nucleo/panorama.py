@@ -154,6 +154,30 @@ def tipos_entregues(arquivos) -> tuple[str, ...]:
     return tuple(vistos)
 
 
+def carreiras(registros, catalogo) -> list[dict]:
+    """Quantas pessoas da base são de cada carreira, e em que situação.
+
+    É O TAMANHO DO SINDICATO, para quem olha um tema novo do radar saber de
+    quanta gente se está falando ANTES de incluí-lo. NÃO É ALCANCE: diz quem
+    é da carreira, não que o tema serve a ela — isso continua sendo leitura
+    de advogado. Só contagens; a linha de categoria "" é quem tem cargo que
+    a tabela não reconhece.
+    """
+    conta_: dict[str, dict] = {}
+    for envio in ultimo_envio_por_cpf(registros).values():
+        linha = envio["linha"]
+        categoria = catalogo.categoria_do_cargo(str(linha.get("cargo") or "")) or ""
+        dela = conta_.setdefault(categoria, {
+            "categoria": categoria, "total": 0, "ativo": 0, "aposentado": 0,
+            "pensionista": 0, "sem_situacao": 0})
+        dela["total"] += 1
+        situacao = str(linha.get("situacao") or "").strip()
+        dela[situacao if situacao in ("ativo", "aposentado", "pensionista")
+             else "sem_situacao"] += 1
+    return sorted(conta_.values(),
+                  key=lambda l: (l["categoria"] == "", -l["total"]))
+
+
 def ultimo_envio_por_cpf(registros) -> dict[str, dict]:
     """O último envio de cada CPF, com os arquivos daquele envio.
 

@@ -179,6 +179,9 @@ def calcular(raiz: pathlib.Path, banco_url: str, ambiente: dict, ent) -> dict:
         # A HORA DO NÚMERO é a de quando a base foi LIDA.
         "calculado_em": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
     }
+    # O TAMANHO DE CADA CARREIRA, para o radar: quem olha um tema novo vê
+    # de quanta gente se está falando neste sindicato.
+    saida["carreiras"] = panorama.carreiras(registros, catalogo)
     pessoas = avaliar(raiz, ambiente, ent, registros, lidos)
     leu = lidos is not None
     del registros, lidos

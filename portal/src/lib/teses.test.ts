@@ -146,3 +146,15 @@ describe("em que pé está, contando o que o tribunal publicou", () => {
       .toBe(false);
   });
 });
+
+describe("o tamanho da carreira, no cartão do radar", () => {
+  it("diz o total e só as situações que existem", async () => {
+    const { tamanhoDaCarreira } = await import("./teses");
+    expect(tamanhoDaCarreira({ total: 1240, ativo: 300, aposentado: 812, pensionista: 128, sem_situacao: 0 }))
+      .toBe("1.240 pessoas: 812 aposentados, 300 ativos, 128 pensionistas");
+    expect(tamanhoDaCarreira({ total: 1, ativo: 0, aposentado: 1, pensionista: 0, sem_situacao: 0 }))
+      .toBe("1 pessoa: 1 aposentado");
+    expect(tamanhoDaCarreira({ total: 42, ativo: 0, aposentado: 0, pensionista: 0, sem_situacao: 42 }))
+      .toBe("42 pessoas: 42 sem a situação no cadastro");
+  });
+});

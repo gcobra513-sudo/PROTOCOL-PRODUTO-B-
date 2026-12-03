@@ -4454,6 +4454,8 @@ def criar_app(cfg: Config | None = None) -> FastAPI:
                                         dele["escritorio"]["id"]))
             sindicatos[-1]["teses"] = do_sindicato["teses"]
             sindicatos[-1]["categorias"] = do_sindicato["categorias"]
+            sindicatos[-1]["carreiras"] = _retrato_da_base(ent).get(
+                "carreiras", [])
             for r in do_sindicato.get("radar", []):
                 radar.setdefault((r["tribunal"], r["numero"]), r)
             # O QUE ESTE ESCRITÓRIO JÁ DISSE de cada tema do radar.

@@ -143,3 +143,21 @@ export function emQuePeEsta(
   const quando = t.situacao === "afetado" ? "" : haQuanto(t.data, agora);
   return { texto: [rotulo, quando].filter(Boolean).join(" "), aAtualizar: false };
 }
+
+
+/** "1.240 pessoas: 812 aposentados, 300 ativos, 128 pensionistas" — o tamanho
+ *  de uma carreira num sindicato, para o cartão do radar. Só entra na frase
+ *  o que existe; quem não tem a situação no cadastro é dito à parte. */
+export function tamanhoDaCarreira(c: {
+  total: number; ativo: number; aposentado: number; pensionista: number; sem_situacao: number;
+}): string {
+  const n = (v: number) => v.toLocaleString("pt-BR");
+  const partes = [
+    c.aposentado ? `${n(c.aposentado)} ${c.aposentado === 1 ? "aposentado" : "aposentados"}` : "",
+    c.ativo ? `${n(c.ativo)} ${c.ativo === 1 ? "ativo" : "ativos"}` : "",
+    c.pensionista ? `${n(c.pensionista)} ${c.pensionista === 1 ? "pensionista" : "pensionistas"}` : "",
+    c.sem_situacao ? `${n(c.sem_situacao)} sem a situação no cadastro` : "",
+  ].filter(Boolean);
+  const cabeca = `${n(c.total)} ${c.total === 1 ? "pessoa" : "pessoas"}`;
+  return partes.length ? `${cabeca}: ${partes.join(", ")}` : cabeca;
+}
