@@ -176,6 +176,30 @@ def teste_gargalos_ordenados_por_quantas_pessoas_destravam():
     print(f"  ok     maior gargalo: {maior.pessoas} pessoas — {maior.o_que}")
 
 
+def teste_quem_e_de_cada_carreira_e_em_que_situacao():
+    """03/12/2026. Para o advogado olhar um tema NOVO do radar e já saber o
+    tamanho do sindicato: quantos são de cada carreira, e quantos ativos,
+    aposentados e pensionistas. É contagem de quem É da carreira — não diz
+    que o tema os alcança."""
+    registros = [
+        registro(A, situacao="aposentado"), registro(B, situacao="ativo"),
+        registro(C, situacao=""),
+        registro("39053344705", situacao="pensionista"),
+        registro("86288366757", cargo="Cargo Que Ninguém Conhece", situacao="ativo"),
+        # Reenvio é correção, não outra pessoa.
+        registro(A, situacao="aposentado"),
+    ]
+    linhas = panorama.carreiras(registros, acervo())
+    da = {l["categoria"]: l for l in linhas}
+    checa(da.get(AFRFB) == {"categoria": AFRFB, "total": 4, "ativo": 1, "aposentado": 1,
+                            "pensionista": 1, "sem_situacao": 1},
+          f"a contagem da carreira: {da.get(AFRFB)}")
+    checa(da.get("")["total"] == 1, f"quem tem cargo não reconhecido sumiu: {linhas}")
+    checa(all("cpf" not in str(l).lower() and A not in str(l) for l in linhas), "a contagem levou CPF")
+    checa(panorama.carreiras([], acervo()) == [], "sem ninguém, inventou linha")
+    print("  ok     quantos são de cada carreira, e em que situação")
+
+
 def teste_cada_gargalo_sabe_quem_destrava():
     """A mesma divisão da tela do filiado, pela razão invertida: aqui serve
     para o sindicato saber o que NÃO adianta tentar resolver."""
@@ -466,6 +490,7 @@ TESTES = [
     teste_a_manchete_nomeia_o_maior_gargalo_e_de_quem_ele_e,
     teste_cada_dono_tem_rotulo_curto_para_caber_na_frase,
     teste_registro_ilegivel_nao_derruba_o_panorama,
+    teste_quem_e_de_cada_carreira_e_em_que_situacao,
 ]
 
 

@@ -868,6 +868,13 @@ export interface SindicatoDoEscritorio {
   teses?: Tese[];
   /** As carreiras que este sindicato contratou. */
   categorias?: string[];
+  /** Quantas pessoas da base são de cada carreira, e em que situação. É o
+   *  tamanho do sindicato, NÃO o alcance de um tema. `categoria` vazia é
+   *  quem tem cargo que a tabela não reconhece. */
+  carreiras?: {
+    categoria: string; total: number; ativo: number; aposentado: number;
+    pensionista: number; sem_situacao: number;
+  }[];
 }
 
 /** Um tema novo, FORA do catálogo, que pode interessar. É sugestão para

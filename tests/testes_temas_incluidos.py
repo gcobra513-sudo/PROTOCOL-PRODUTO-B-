@@ -365,6 +365,12 @@ def pelas_portas_o_advogado_inclui_e_ve_quem_o_tema_alcanca():
               "categoria": AFRFB, "criterios": ["servidor da carreira, ativo ou aposentado"],
               "condicoes": {"situacao": ["ativo", "aposentado"]}}
 
+    # O TAMANHO DA CARREIRA vai junto da visão do escritório, para o radar.
+    visao = cliente.get("/api/escritorio/casos", headers=adv_a()).json()
+    daqui = next(x for x in visao["sindicatos"] if x["entidade"] == entidade)
+    checa(any(c["categoria"] == AFRFB and c["total"] >= 1 for c in daqui.get("carreiras") or [])
+          and te.A not in str(daqui.get("carreiras")),
+          f"a visão do escritório não traz o tamanho da carreira: {daqui.get('carreiras')}")
     checa(cliente.post(rota, json=pedido).status_code == 401
           and cliente.post(rota, json=pedido, headers=fil()).status_code == 403
           and cliente.post(rota, json=pedido, headers=g()).status_code == 403,
