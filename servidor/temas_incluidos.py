@@ -293,8 +293,10 @@ def _entendimento(r: dict, lido) -> entendimentos.Entendimento:
             if isinstance(par, (list, tuple)) and len(par) == 2)),
         # A fonte é a leitura do próprio tribunal — dita como é, sem montar
         # endereço de página que ninguém conferiu.
-        fonte=(f"{lido.tribunal}, Tema {lido.numero} — texto lido do arquivo "
-               f"oficial do tribunal"),
+        fonte=(f"{lido.tribunal}, Tema {lido.numero} — texto lido "
+               + ("do Banco Nacional de Precedentes (CNJ)"
+                  if lido.tribunal in tribunais.FONTES_DO_BNP.values()
+                  else "do arquivo oficial do tribunal")),
         # COM O INSTANTE DA INCLUSÃO: ele entra na impressão digital que a
         # conferência guarda. Retirar e incluir de novo, com o mesmo texto,
         # é OUTRA inclusão — e ninguém a conferiu.

@@ -67,7 +67,7 @@ _COLUNAS = ("tipoPrecedente", "numeroPrecedente", "dataPrimeiraAfetacao",
             "questaoSubmetidaAJulgamento", "teseFirmada")
 
 _DATA = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
-_TRIBUNAL = re.compile(r"^[A-Z]{2,8}\Z")
+_TRIBUNAL = re.compile(r"^[A-Z][A-Z0-9]{1,9}\Z")
 
 PASTA = "tribunais"
 
@@ -598,12 +598,152 @@ def mais_recente(leituras: list[list[TemaLido]]) -> list[TemaLido]:
 #: aqui: catálogo fictício só carrega em modo ensaio.
 DE_EXEMPLO = "Tribunal de Exemplo (FICTÍCIO)"
 
+# ------------------------------------- o Banco Nacional de Precedentes (CNJ)
+#
+# DECISÃO DE 03/12/2026. O STJ e o STF publicam os temas deles; a TNU e os
+# TRFs, não em arquivo que programa leia. Quem reúne todos é o Banco
+# Nacional de Precedentes do CNJ (Pangea) — "ferramenta pública", nas
+# palavras do próprio CNJ, que responde sem login. Lemos dele o que falta:
+# os temas da TNU e os IRDR e IAC dos seis TRFs.
+#
+# COMO SE LÊ: dois pedidos por dia, com pausa entre eles, por um programa
+# que diz quem é. Nada de fingir navegador, nada de passar por barreira.
+#
+# O QUE O CNJ NÃO DÁ, E NÃO SE INVENTA: a data do julgamento. O banco traz
+# só a "última atualização" do registro, que muda em lote. Por isso estes
+# temas chegam SEM data, e a novidade deles é contada do dia em que a nossa
+# leitura viu a mudança.
+
+ENDERECO_DO_BNP = "https://pangeabnp.pdpj.jus.br/api/v1/precedentes"
+FONTE_DO_BNP = "Banco Nacional de Precedentes (CNJ), pangeabnp.pdpj.jus.br"
+#: Quantos registros por pedido. Cabe tudo de cada grupo num pedido só.
+PAGINA_DO_BNP = 500
+
+#: (órgão, espécie) no CNJ -> como o tribunal é chamado aqui. A ESPÉCIE
+#: ENTRA NO NOME porque a numeração é de cada uma: o IRDR 5 e o IAC 5 do
+#: mesmo TRF são temas diferentes. Lista fechada — o que não está aqui é
+#: ignorado, não misturado.
+FONTES_DO_BNP: dict[tuple[str, str], str] = {
+    ("TNU", "PUIL"): "TNU",
+    **{(f"TRF0{n}", especie): f"TRF{n} ({especie})"
+       for n in range(1, 7) for especie in ("IRDR", "IAC")},
+}
+#: Os pedidos do dia: (órgãos, espécies).
+GRUPOS_DO_BNP = (
+    (("TNU",), ("PUIL",)),
+    (tuple(f"TRF0{n}" for n in range(1, 7)), ("IRDR", "IAC")),
+)
+
+#: O que o CNJ escreve -> as palavras da casa. O QUE NÃO ESTÁ AQUI É
+#: "outra" (suscitado, sobrestado, revisado…), com a palavra dele guardada.
+_SITUACOES_DO_BNP = {
+    "admitido": "afetado",
+    "em julgamento": "em_julgamento",
+    "mérito julgado": "julgado",
+    "acórdão publicado": "julgado",
+    "acórdão publicado (mérito)": "julgado",
+    "acórdão publicado (resp pendente)": "julgado",
+    "acórdão publicado (aresp pendente)": "julgado",
+    "acórdão publicado (re pendente)": "julgado",
+    "transitado em julgado": "transitado",
+    # Incidente que não foi admitido não é tema: sai da frente, como o
+    # cancelado.
+    "não admitido": "cancelado",
+    "cancelado": "cancelado",
+}
+
 #: Os tribunais de que há fonte que um programa possa ler.
-COM_FONTE = frozenset({"STJ", "STF", DE_EXEMPLO})
+COM_FONTE = frozenset({"STJ", "STF", DE_EXEMPLO, *FONTES_DO_BNP.values()})
 
 #: O nome do tribunal vira nome de arquivo, e nome por extenso não serve
 #: para isso.
-_CHAVE_DO_ARQUIVO = {DE_EXEMPLO: "EXEMPLO"}
+_CHAVE_DO_ARQUIVO = {
+    DE_EXEMPLO: "EXEMPLO",
+    **{nome: re.sub(r"[^A-Z0-9]", "", nome)
+       for nome in FONTES_DO_BNP.values()},
+}
+
+
+def corpo_do_pedido_ao_bnp(orgaos, especies, pagina: int = 1) -> bytes:
+    """O filtro que a própria página pública do CNJ manda, sem palavra de
+    busca: tudo daqueles órgãos e espécies."""
+    return json.dumps({"filtro": {
+        "buscaGeral": "", "todasPalavras": "", "quaisquerPalavras": "",
+        "semPalavras": "", "trechoExato": "", "atualizacaoDesde": "",
+        "atualizacaoAte": "", "cancelados": False, "ordenacao": "Text",
+        "orgaos": list(orgaos), "tipos": list(especies), "nr": "",
+        "pagina": pagina, "tamanhoPagina": PAGINA_DO_BNP,
+    }}).encode("utf-8")
+
+
+_MARCA = re.compile(r"<[^>]{0,200}>")
+
+
+def _sem_marcacao(texto) -> str:
+    """O texto do CNJ vem com `<br>` e entidades. Aqui vira texto puro: a
+    quebra continua quebra, e o resto da marcação sai."""
+    import html
+
+    bruto = re.sub(r"(?i)<br\s*/?>", "\n", str(texto or ""))
+    limpo = html.unescape(_MARCA.sub("", bruto))
+    return "\n".join(l.strip() for l in limpo.split("\n")).strip()
+
+
+def ler_bnp(respostas: list[bytes]) -> dict[str, list[TemaLido]]:
+    """As respostas do Banco Nacional de Precedentes -> temas, por tribunal.
+
+    RECUSA A LEITURA INTEIRA se uma resposta não tiver a forma esperada, se
+    vier vazia, incompleta (menos registros do que o total que ela mesma
+    declara) ou com tema repetido. Ler o que deu faria um tema julgado
+    parecer inexistente, sem erro nenhum na tela.
+    """
+    saida: dict[str, list[TemaLido]] = {}
+    vistos: set[tuple[str, str]] = set()
+    for corpo in respostas:
+        try:
+            dados = json.loads(corpo.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise FonteIlegivel("o CNJ não respondeu com dados") from None
+        registros = dados.get("resultados") if isinstance(dados, dict) else None
+        if not isinstance(registros, list) or not registros:
+            raise FonteIlegivel("a resposta do CNJ veio sem precedentes")
+        if dados.get("total") != len(registros):
+            raise FonteIlegivel(
+                f"o CNJ declara {dados.get('total')} precedentes e a "
+                f"resposta trouxe {len(registros)}: leitura incompleta")
+        for r in registros:
+            if not isinstance(r, dict):
+                raise FonteIlegivel("registro do CNJ fora da forma")
+            faltam = [c for c in ("orgao", "tipo", "nr", "situacao", "questao")
+                      if c not in r]
+            if faltam:
+                raise FonteIlegivel(
+                    f"registro do CNJ sem {', '.join(faltam)}")
+            tribunal = FONTES_DO_BNP.get((str(r["orgao"]), str(r["tipo"])))
+            if tribunal is None:
+                continue
+            numero = str(r["nr"]).strip()
+            if not re.fullmatch(r"[0-9]{1,5}", numero):
+                raise FonteIlegivel(
+                    f"{tribunal}: número de tema ilegível ({numero[:20]!r})")
+            if (tribunal, numero) in vistos:
+                raise FonteIlegivel(f"{tribunal}: o tema {numero} veio "
+                                    f"repetido")
+            vistos.add((tribunal, numero))
+            palavra = " ".join(str(r["situacao"] or "").split())
+            saida.setdefault(tribunal, []).append(TemaLido(
+                tribunal=tribunal, numero=numero,
+                situacao=_SITUACOES_DO_BNP.get(palavra.casefold(), "outra"),
+                situacao_no_tribunal=palavra,
+                # SEM DATAS: ver o cabeçalho deste bloco.
+                afetado_em="", julgado_em="", publicado_em="",
+                questao=_sem_marcacao(r["questao"]),
+                tese=_sem_marcacao(r.get("tese")),
+            ))
+    if not saida:
+        raise FonteIlegivel("a resposta do CNJ não trouxe nenhum dos "
+                            "tribunais que lemos")
+    return saida
 
 
 def tem_fonte(tribunal: str) -> bool:

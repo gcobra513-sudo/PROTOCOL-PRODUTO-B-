@@ -94,10 +94,69 @@ def ler_do_stf() -> tuple[list[tribunais.TemaLido], str]:
             tribunais.PAGINA_DO_STF)
 
 
+class _SemRedirecionar(urllib.request.HTTPRedirectHandler):
+    """O Banco Nacional de Precedentes responde no próprio endereço. Se
+    mandar para outro lugar, não seguimos: é assim que um programa acaba
+    lendo o que não era para ler."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError(
+            "o CNJ redirecionou o pedido; não segui")
+
+
+_ABRIDOR_DO_BNP = urllib.request.build_opener(_SemRedirecionar)
+
+
+def pedir_ao_bnp(corpo: bytes) -> bytes:
+    """UM pedido ao Banco Nacional de Precedentes, dizendo quem somos."""
+    pedido = urllib.request.Request(
+        tribunais.ENDERECO_DO_BNP, data=corpo, method="POST",
+        headers={"User-Agent": QUEM_SOMOS, "Content-Type": "application/json",
+                 "Accept": "application/json"})
+    with _ABRIDOR_DO_BNP.open(pedido, timeout=90) as resposta:
+        lido = resposta.read(TETO + 1)
+    if len(lido) > TETO:
+        raise tribunais.FonteIlegivel("a resposta do CNJ passa do tamanho "
+                                      "esperado")
+    return lido
+
+
+#: O que a leitura do CNJ trouxe NESTA execução — ou a falha dela. Os
+#: tribunais do banco são lidos juntos, em dois pedidos; cada um deles
+#: pergunta aqui, e só o primeiro bate na porta.
+_do_bnp: dict = {}
+
+
+def ler_do_bnp(tribunal: str):
+    def ler() -> tuple[list[tribunais.TemaLido], str]:
+        if "falha" not in _do_bnp and "temas" not in _do_bnp:
+            try:
+                respostas = []
+                for orgaos, especies in tribunais.GRUPOS_DO_BNP:
+                    if respostas:
+                        time.sleep(PAUSA)
+                    respostas.append(pedir_ao_bnp(
+                        tribunais.corpo_do_pedido_ao_bnp(orgaos, especies)))
+                _do_bnp["temas"] = tribunais.ler_bnp(respostas)
+            except (tribunais.FonteIlegivel, urllib.error.URLError,
+                    OSError) as e:
+                _do_bnp["falha"] = e
+        if "falha" in _do_bnp:
+            raise tribunais.FonteIlegivel(str(_do_bnp["falha"]))
+        # Tribunal sem tema nenhum no banco hoje é leitura vazia, e é
+        # resposta: o TRF5 tem um IAC e nenhum IRDR.
+        return _do_bnp["temas"].get(tribunal, []), tribunais.FONTE_DO_BNP
+    return ler
+
+
 #: Cada tribunal e quem o lê. Um não espera o outro: o STF fora do ar não
 #: impede a leitura do STJ, e vice-versa.
-LEITORES = (("STJ", "temas repetitivos", ler_do_stj),
-            ("STF", "temas de repercussão geral", ler_do_stf))
+LEITORES = (
+    ("STJ", "temas repetitivos", ler_do_stj),
+    ("STF", "temas de repercussão geral", ler_do_stf),
+    *((nome, "temas do Banco Nacional de Precedentes", ler_do_bnp(nome))
+      for nome in sorted(set(tribunais.FONTES_DO_BNP.values()))),
+)
 
 
 def temas_do_catalogo(pasta: pathlib.Path) -> list[dict]:
@@ -187,6 +246,14 @@ def main() -> int:
                 falhou = True
 
         mudou = tribunais.mudancas(anterior.temas if anterior else None, temas)
+        if anterior is None and tribunal in tribunais.FONTES_DO_BNP.values():
+            # A PRIMEIRA LEITURA DO CNJ: os temas dele não têm data, e sem
+            # leitura anterior não há mudança a contar. O que está PARA SER
+            # JULGADO hoje entra no radar como visto nesta leitura — é o
+            # que a tela diz: "visto na leitura".
+            mudou = [tribunais.Mudanca(t.tribunal, t.numero, "afetado", "", t)
+                     for t in temas
+                     if t.situacao in ("afetado", "em_julgamento")]
         tribunais.guardar(raiz, tribunal, temas, lido_em=agora, fonte=fonte)
         # O DIA EM QUE VIMOS cada mudança: o tribunal às vezes julga e só
         # preenche a data depois, e o radar precisa saber que foi nesta
@@ -205,7 +272,10 @@ def main() -> int:
                 quando = f" em {m.data}" if m.data else ""
                 print(f"  - Tema {m.numero} {ROTULOS.get(m.evento, m.evento)}{quando}"
                       f" — situação no {tribunal}: {m.tema.situacao_no_tribunal}")
-        time.sleep(PAUSA)
+        # A pausa é entre PEDIDOS: os tribunais do CNJ vêm todos de uma
+        # leitura só, e esperar entre eles seriam minutos parado.
+        if tribunal not in tribunais.FONTES_DO_BNP.values():
+            time.sleep(PAUSA)
 
     if not lidos:
         return 1

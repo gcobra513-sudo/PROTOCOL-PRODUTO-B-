@@ -660,6 +660,121 @@ def a_tese_do_stf_vem_da_pagina_do_tema():
 TESTES.append(a_tese_do_stf_vem_da_pagina_do_tema)
 
 
+def a_leitura_do_banco_nacional_de_precedentes():
+    """DECISÃO DE 03/12/2026: a máquina lê também o Banco Nacional de
+    Precedentes do CNJ (Pangea) — a TNU e os IRDR e IAC dos seis TRFs, que
+    nem o STJ nem o STF publicam. É a ferramenta pública do CNJ, lida uma
+    vez por dia, por um programa que diz quem é.
+
+    AS MESMAS RECUSAS DAS OUTRAS LEITURAS: formato torto recusa a leitura
+    inteira; situação que não conhecemos vira "outra", com a palavra do
+    tribunal guardada; e o que o CNJ NÃO dá — a data do julgamento — não é
+    inventado a partir da "última atualização" do banco."""
+    import json
+
+    bruto = (RAIZ / "tests" / "dados" / "bnp_amostra.json").read_bytes()
+    lidos = tribunais.ler_bnp([bruto])
+    checa(set(lidos) == {"TNU", "TRF1 (IRDR)", "TRF1 (IAC)", "TRF2 (IRDR)", "TRF2 (IAC)",
+                         "TRF3 (IRDR)", "TRF3 (IAC)", "TRF4 (IAC)", "TRF6 (IAC)"},
+          f"os tribunais lidos: {sorted(lidos)}")
+    todos = {(t.tribunal, t.numero): t for temas in lidos.values() for t in temas}
+    situ = lambda trib, n: todos[(trib, n)].situacao  # noqa: E731
+    checa((situ("TRF4 (IAC)", "1"), situ("TRF1 (IRDR)", "5"), situ("TRF1 (IAC)", "1"),
+           situ("TRF3 (IAC)", "1"), situ("TRF2 (IRDR)", "2"), situ("TRF1 (IRDR)", "72"),
+           situ("TNU", "30"))
+          == ("transitado", "em_julgamento", "afetado", "cancelado", "julgado", "julgado", "afetado"),
+          "as situações do CNJ não viraram as palavras da casa")
+    for trib, n in (("TRF6 (IAC)", "5"), ("TRF3 (IRDR)", "3"), ("TRF2 (IAC)", "1")):
+        t = todos[(trib, n)]
+        checa(t.situacao == "outra" and t.situacao_no_tribunal,
+              f"{trib} {n}: situação desconhecida virou {t.situacao!r}")
+    um = todos[("TNU", "1")]
+    checa(um.questao and um.tese and "<" not in um.tese and "&" not in um.tese.replace("&", "", 0)[:0]
+          and um.julgado_em == "" and um.afetado_em == "",
+          f"TNU 1: tese com marcação, ou data inventada: {um}")
+    checa(all(t.julgado_em == "" and t.afetado_em == "" and t.publicado_em == ""
+              for t in todos.values()),
+          "A LEITURA INVENTOU DATA: o CNJ só dá a última atualização do banco")
+    # A MARCAÇÃO SAI DO TEXTO.
+    d = json.loads(bruto)
+    d["resultados"][0]["tese"] = "linha um<br>linha dois <mark>grifo</mark> &amp; fim<script>x</script>"
+    t = next(iter(tribunais.ler_bnp([json.dumps(d).encode()])["TRF4 (IAC)"]))
+    checa(t.tese == "linha um\nlinha dois grifo & fimx", f"a marcação não saiu: {t.tese!r}")
+
+    def torto(mexer):
+        d = json.loads(bruto)
+        mexer(d)
+        try:
+            tribunais.ler_bnp([json.dumps(d).encode()])
+        except tribunais.FonteIlegivel:
+            return True
+        return False
+
+    checa(torto(lambda d: d["resultados"][0].pop("situacao")), "aceitou registro sem situação")
+    checa(torto(lambda d: d["resultados"][0].update(nr="12a")), "aceitou número que não é número")
+    checa(torto(lambda d: d.update(total=d["total"] + 5)), "aceitou leitura incompleta (total maior que o lido)")
+    checa(torto(lambda d: d.update(resultados=[])), "aceitou leitura vazia")
+    checa(torto(lambda d: d["resultados"].append(dict(d["resultados"][0]))), "aceitou tema repetido")
+    checa(torto(lambda d: d.pop("resultados")), "aceitou resposta sem resultados")
+    try:
+        tribunais.ler_bnp([b"<html>manutencao</html>"])
+        checa(False, "aceitou página no lugar dos dados")
+    except tribunais.FonteIlegivel:
+        pass
+    # ÓRGÃO OU ESPÉCIE QUE NÃO PEDIMOS é ignorado, não misturado.
+    d = json.loads(bruto)
+    d["resultados"].append({**d["resultados"][0], "orgao": "TJSP", "id": "tjsp-irdr-1"})
+    d["total"] += 1
+    checa(set(tribunais.ler_bnp([json.dumps(d).encode()])) == set(lidos), "misturou tribunal que não lemos")
+
+    # GUARDA E CARREGA com os nomes novos, e todos têm fonte.
+    import tempfile
+    raiz = Path(tempfile.mkdtemp(prefix="bnp-"))
+    for trib, temas in lidos.items():
+        checa(tribunais.tem_fonte(trib), f"{trib} não consta como tribunal com fonte")
+        tribunais.guardar(raiz, trib, temas, lido_em="2026-12-03T06:00:00+00:00", fonte=tribunais.FONTE_DO_BNP)
+        checa(tribunais.carregar(raiz, trib).temas == temas, f"{trib}: não voltou igual")
+    nomes = sorted(p.name for p in (raiz / tribunais.PASTA).iterdir())
+    checa(len(nomes) == len(lidos) and all(n.replace(".json", "").isalnum() for n in nomes),
+          f"os arquivos das leituras: {nomes}")
+    print("  ok     o Banco Nacional de Precedentes é lido, sem inventar data")
+
+
+TESTES.append(a_leitura_do_banco_nacional_de_precedentes)
+
+
+def o_que_o_cnj_tem_para_julgar_entra_no_radar_pela_data_da_leitura():
+    """Os temas do CNJ não têm data. O radar os mostra pelo dia em que a
+    NOSSA leitura os viu — e diz isso —, e só os que falam de servidor."""
+    import tempfile
+
+    raiz = Path(tempfile.mkdtemp(prefix="bnp-radar-"))
+    t = lambda n, situ, questao: tribunais.TemaLido(  # noqa: E731
+        "TNU", n, situ, "x", "", "", "", questao, "")
+    temas = [t("401", "afetado", "Definir a remuneração do servidor público federal."),
+             t("402", "em_julgamento", "Saber se o servidor aposentado tem direito à paridade."),
+             t("403", "afetado", "Contrato de telefonia e dano moral."),
+             t("404", "transitado", "Gratificação de servidor, julgada há anos.")]
+    tribunais.guardar(raiz, "TNU", temas, lido_em="2026-12-03T06:00:00+00:00",
+                      fonte=tribunais.FONTE_DO_BNP)
+    checa(tribunais.radar(temas, fora_do_catalogo_de=set(), hoje="2026-12-03",
+                          vistos=tribunais.vistos(raiz, "TNU")) == [],
+          "sem data e sem ter sido visto, o tema entrou no radar")
+    tribunais.registrar_mudancas(raiz, "TNU", [
+        tribunais.Mudanca(x.tribunal, x.numero, "afetado", "", x)
+        for x in temas if x.situacao in ("afetado", "em_julgamento")],
+        visto_em="2026-12-03T06:00:00+00:00")
+    achados = tribunais.radar(temas, fora_do_catalogo_de=set(), hoje="2026-12-05",
+                              vistos=tribunais.vistos(raiz, "TNU"))
+    checa(sorted(a["numero"] for a in achados) == ["401", "402"]
+          and all(a["data"] == "2026-12-03" and a.get("data_da_leitura") for a in achados),
+          f"o radar do que está para ser julgado: {achados}")
+    print("  ok     tema sem data entra no radar pelo dia em que foi visto")
+
+
+TESTES.append(o_que_o_cnj_tem_para_julgar_entra_no_radar_pela_data_da_leitura)
+
+
 def main() -> int:
     print("=" * 70)
     print("TRIBUNAIS — a leitura do que o STJ publica sobre os temas")
